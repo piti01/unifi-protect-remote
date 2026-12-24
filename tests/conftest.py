@@ -4,7 +4,7 @@ import time
 import pytest
 from fake_protect import FakeProtect, make_cert
 
-from protect_remote import backup, store
+from protect_remote import backup, protect, store
 from protect_remote.config import Instance
 from protect_remote.store import Store
 
@@ -18,6 +18,7 @@ def cert(tmp_path_factory):
 def fast(monkeypatch):
     monkeypatch.setattr(backup, "SETTLE", 0)
     monkeypatch.setattr(store, "MIN_FREE", 0)
+    monkeypatch.setattr(protect, "PAGE_PAUSE", 0)
 
 
 @pytest.fixture

@@ -57,8 +57,9 @@ def check() -> None:
     commands = {
         "lint": [py, "-m", "ruff", "check", "."],
         "format": [py, "-m", "ruff", "format", "--check", "."],
-        "tests": [py, "-m", "pytest", "-q"],
     }
+    for file in sorted((ROOT / "tests").glob("test_*.py")):  # independent of each other
+        commands[file.stem] = [py, "-m", "pytest", "-q", "-p", "no:cacheprovider", file]
     running = {
         name: subprocess.Popen(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for name, cmd in commands.items()

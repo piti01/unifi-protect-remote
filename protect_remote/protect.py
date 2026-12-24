@@ -27,6 +27,7 @@ EVENT_TYPES = [
 ]  # fmt: skip
 CORE_EVENT_TYPES = ["motion", "ring", "smartDetectZone", "smartAudioDetect"]
 PAGE = 100
+PAGE_PAUSE = 0.5  # a long backfill must not monopolise the console's database
 CHUNK = 1 << 20
 
 
@@ -205,7 +206,7 @@ class ProtectClient:
             if len(page) < PAGE or not fresh:
                 return
             cursor = max(e["start"] for e in page)
-            await asyncio.sleep(0.5)  # a long backfill must not monopolise the console's database
+            await asyncio.sleep(PAGE_PAUSE)
 
     async def download(self, camera: str, start: float, end: float, target: Path) -> int:
         """Stream one clip into `target` and return its size. OSError means our own storage failed."""
@@ -277,7 +278,7 @@ class _Request:
         except aiohttp.ServerFingerprintMismatch as err:
             raise CertificateChanged(err.got.hex()) from err
         except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError) as err:
-            raise Offline(f"Cannot reach the console: {err or 'timeout'}") from err
+            raise Offline(f"Cannot reach the console: {err.strerror or err or 'timeout'}") from err
         except (aiohttp.ClientError, OSError, TimeoutError) as err:
             raise NoAnswer(f"The console did not answer: {err or 'timeout'}") from err
 

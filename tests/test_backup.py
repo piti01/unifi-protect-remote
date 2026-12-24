@@ -180,7 +180,9 @@ def test_wrong_password_and_unreachable(console):
             await client.cameras()
         assert fake.logins == 1
         await fake.stop()
-        with pytest.raises(Offline):
+        await client.close()
+        client = ProtectClient(inst)
+        with pytest.raises(Offline, match="Cannot reach the console: Connect call failed"):
             await client.cameras()
         await client.close()
 
