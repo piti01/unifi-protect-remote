@@ -1,0 +1,135 @@
+import asyncio
+import time
+
+import pytest
+
+from protect_remote import alerts
+from protect_remote.backup import Worker
+from protect_remote.config import Alerts, Instance, Smtp
+
+HOUR = 3600
+SMTP = Smtp(host="mail", sender="backup@example.com")
+
+
+@pytest.fixture
+def worker(archive):
+    return Worker(Instance(id="home", name="Home", alerts=Alerts(to=["me@example.com"])), archive)
+
+
+@pytest.fixture
+def outbox(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "send_mail", lambda smtp, to, subject, body: sent.append((to, subject, body)))
+    return sent
+
+
+def add_clip(store, hours):
+    start = time.time() - hours * HOUR
+    store.add([("home", f"e{hours}", "cam", "Cam", "motion", start, start + 1, 0)])
+    store.db.execute("UPDATE clips SET status='done'")
+
+
+def check(worker, store, started=0.0, storage=""):
+    return alerts.problems(worker, store, started, storage)
+
+
+def test_healthy(worker, archive):
+    archive.set("home:contact", time.time())
+    add_clip(archive, 1)
+    assert check(worker, archive) == {}
+
+
+def test_no_new_videos(worker, archive):
+    archive.set("home:contact", time.time())
+    add_clip(archive, 25)
+    assert set(check(worker, archive)) == {"no_video"}
+    assert check(worker, archive, started=time.time()) == {}  # just started, backlog comes first
+    worker.inst.alerts.no_video_hours = 0
+    assert check(worker, archive) == {}
+
+
+def test_never_any_video(worker, archive):
+    archive.set("home:contact", time.time())
+    assert check(worker, archive) == {}
+    archive.set("home:since", time.time() - 25 * HOUR)
+    assert set(check(worker, archive)) == {"no_video"}
+
+
+def test_offline_hides_no_video(worker, archive):
+    archive.set("home:contact", time.time() - HOUR)
+    add_clip(archive, 25)
+    worker.error = "Cannot reach the console"
+    found = check(worker, archive)
+    assert set(found) == {"offline"}
+    assert "Cannot reach the console" in found["offline"]
+    assert check(worker, archive, started=time.time() - 60) == {}  # we were down, not the console
+
+
+def test_storage(worker, archive):
+    archive.set("home:contact", time.time())
+    add_clip(archive, 1)
+    assert check(worker, archive, storage="not mounted") == {"storage": "not mounted"}
+
+
+def test_one_mail_per_problem_a_reminder_and_the_all_clear(worker, archive, outbox):
+    notify = lambda found: asyncio.run(alerts.notify(worker, archive, SMTP, found))  # noqa: E731
+    notify({"offline": "gone"})
+    notify({"offline": "gone"})
+    assert [m[1] for m in outbox] == ["[Home] Connection to UniFi Protect lost"]
+    assert outbox[0][0] == ["me@example.com"]
+    archive.set("home:alert:offline", time.time() - 25 * HOUR)
+    notify({"offline": "gone"})
+    assert len(outbox) == 2
+    notify({})
+    notify({})
+    assert len(outbox) == 3
+    assert outbox[2][1].startswith("[Home] Resolved")
+
+
+def test_failed_mail_is_tried_again(worker, archive, outbox, monkeypatch):
+    def broken(*_):
+        raise OSError("no route")
+
+    with monkeypatch.context() as m:
+        m.setattr(alerts, "send_mail", broken)
+        asyncio.run(alerts.notify(worker, archive, SMTP, {"offline": "gone"}))
+    assert "no route" in archive.get("mail_error")
+    asyncio.run(alerts.notify(worker, archive, SMTP, {"offline": "gone"}))
+    assert len(outbox) == 1
+    assert not archive.get("mail_error")
+
+
+def test_real_smtp_conversation():
+    """Send through a minimal SMTP server, so that the message format is covered, too."""
+    received = []
+
+    async def handle(reader, writer):
+        writer.write(b"220 hi\r\n")
+        data = False
+        while line := await reader.readline():
+            received.append(line.decode().rstrip())
+            if data:
+                data = line != b".\r\n"
+                if not data:
+                    writer.write(b"250 ok\r\n")
+            elif line.upper().startswith(b"DATA"):
+                data = True
+                writer.write(b"354 go\r\n")
+            else:
+                if line.upper().startswith(b"QUIT"):
+                    writer.write(b"221 bye\r\n")
+                    break
+                writer.write(b"250 ok\r\n")
+        writer.close()
+
+    async def main():
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        smtp = Smtp(host="127.0.0.1", port=server.sockets[0].getsockname()[1], security="none", sender="a@b.de")
+        await asyncio.to_thread(alerts.send_mail, smtp, ["x@y.de", "z@y.de"], "[Büro] Test\nBcc: evil@x.y", "Grüße\n")
+        server.close()
+
+    asyncio.run(main())
+    assert "From: a@b.de" in received
+    assert "To: x@y.de, z@y.de" in received
+    assert not any(line.startswith("Bcc") for line in received)
+    assert sum(line.lower().startswith("rcpt to") for line in received) == 2

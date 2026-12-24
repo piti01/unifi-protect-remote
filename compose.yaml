@@ -1,0 +1,18 @@
+services:
+  protect-remote:
+    # Built from this folder. Releases are also published to ghcr.io, see the README.
+    image: unifi-protect-remote
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"        # must be able to write to both folders below
+    environment:
+      TZ: Europe/Berlin      # used in file names and e-mails
+    ports:
+      - "8080:8080"          # no login yet: use "127.0.0.1:8080:8080" behind a reverse proxy
+    volumes:
+      - ./config:/config     # settings and index, keep this on a local disk
+      - ./backup:/backup     # recordings: a local folder or a mounted SMB/NFS share
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

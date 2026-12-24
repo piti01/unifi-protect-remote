@@ -1,0 +1,37 @@
+# Every setting with its default. The setup assistant writes this file for you.
+host: 0.0.0.0          # address and port of the web interface, restart after changing
+port: 8080
+storage: /backup       # local folder, or an SMB/NFS share that is already mounted
+
+smtp:                  # one e-mail account for all consoles
+  host: smtp.example.com
+  port: 587
+  security: starttls   # starttls, tls or none
+  username: backup@example.com
+  password: change-me
+  sender: backup@example.com
+
+instances:             # one entry per UniFi Protect console
+- id: home             # folder name below storage, do not change later
+  name: Home
+  enabled: true
+  host: 192.168.1.1
+  port: 443
+  username: backup     # local-access-only account
+  password: change-me
+  verify_tls: false    # true: require a certificate from a public authority
+  fingerprint: ''      # SHA-256 of the console's own certificate. Empty means unchecked!
+  cameras:
+    mode: exclude      # exclude: all but these, new ones join. include: only these
+    ids: []
+  events: [motion, person, vehicle, animal, package, licensePlate, face, audio, ring]
+  # add "continuous" for the full footage of cameras that record around the clock
+  backfill_days: 7     # how far back to fetch existing recordings
+  retention_days: 30   # 0 keeps everything
+  poll_seconds: 120    # safety net, new events are reported live
+  pause_seconds: 2     # between downloads
+  max_mbit: 0          # bandwidth limit, 0 is unlimited
+  alerts:
+    to: [you@example.com]
+    no_video_hours: 24    # 0 turns this alert off
+    offline_minutes: 15   # 0 turns this alert off

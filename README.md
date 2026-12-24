@@ -1,0 +1,113 @@
+# UniFi Protect Remote
+
+A small service that copies UniFi Protect recordings to another machine in near real time. When the console is
+broken, stolen, hacked or burnt, its footage is still there.
+
+- **Near real time.** The console reports a finished event, and the clip is downloaded seconds later.
+- **Gentle on the console.** One download at a time, with pauses. No polling storms, no endless retries.
+- **Several consoles**, each with its own cameras, events, retention and alert recipients.
+- **Alerts by e-mail** when the connection is lost, no new recordings arrive or the storage fails.
+- **Web interface** to set everything up, watch recordings and download them, one by one or as a ZIP file.
+- **Small.** Two Python dependencies, about 50 MB of memory, no database server, no ffmpeg, no rclone.
+
+> [!IMPORTANT]
+> This project uses the same private API as the Protect web application, because the official API cannot export
+> recordings ([details](docs/evaluation.md)). A Protect update can break it. The e-mail alerts tell you if that happens.
+
+## Installation
+
+### Docker
+
+```bash
+git clone <this repository> && cd unifi-protect-remote
+mkdir -p config backup && sudo chown 1000:1000 config backup
+docker compose up -d --build
+```
+
+Open `http://<server>:8080`. The setup assistant does the rest. Set your time zone in `compose.yaml`; it is used in
+file names. To store recordings on a NAS, mount the share on the host and replace `./backup` with its path. Keep
+`config` on a local disk, because it contains an SQLite file.
+
+Releases are also published as `ghcr.io/<owner>/unifi-protect-remote:<version>`.
+
+### Without Docker
+
+Python 3.11 or newer is required.
+
+```bash
+sudo useradd --system protect-remote
+sudo python3 -m venv /opt/protect-remote
+sudo /opt/protect-remote/bin/pip install .
+sudo install -d -o protect-remote /backup
+sudo cp deploy/protect-remote.service /etc/systemd/system/
+sudo systemctl enable --now protect-remote
+```
+
+If you store recordings elsewhere, change `ReadWritePaths` in the service file, too.
+
+## Preparing the console
+
+1. In UniFi OS, create an admin with **local access only**. Accounts with two-factor login do not work.
+2. Give it access to Protect and all cameras that should be backed up. It must be allowed to view and download
+   recordings. If downloads fail with "Permission denied", the role is too narrow; *Full Management* of Protect works.
+3. Reach the console from the server through a **VPN**, such as WireGuard. Do not expose the console to the internet.
+
+The first connection remembers the console's certificate. If it changes later, the service refuses to send the
+password until you confirm the new certificate under *Settings → Connect*, then *Save*.
+
+## Configuration
+
+Everything is in one file, `config.yaml`. Without it, the setup assistant starts. You can edit the file by hand and
+restart the service, or use the web interface. [config.example.yaml](config.example.yaml) explains every setting.
+
+| Setting | Meaning |
+| --- | --- |
+| `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
+| `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
+| `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
+| `events: continuous` | Full footage of cameras that record *always*. Off by default: it needs a lot of space and keeps the console busy. |
+| `backfill_days` | How far back existing recordings are fetched. |
+| `retention_days` | How long recordings are kept, counted back from the **newest recording**. |
+
+Retention is counted from the newest recording on purpose. If the console is gone, nothing new arrives, and so
+nothing expires. Recordings that are deleted on the console are never deleted here.
+
+## Alerts
+
+| Alert | When |
+| --- | --- |
+| Connection lost | The console has not answered for `offline_minutes`. |
+| No new recordings | The newest recording is older than `no_video_hours`. Raise this for quiet places. |
+| Storage problem | The share is not mounted, the disk is full or does not respond. |
+
+You get one mail per problem, a reminder once a day and a mail when it is resolved. A dead server cannot send mail,
+so let a monitoring service check `http://<server>:8080/healthz`: it answers `{"ok": true}` when all is well.
+
+## When disaster strikes
+
+Open the web interface, filter by camera and date, and download what you need. If only the disk is left, the files
+speak for themselves and play in any player:
+
+```
+/backup/home/front-door/2026-12-24/20261224T140322+0100_35s_person-vehicle_<camera id>_<event id>.mp4
+        console camera  day        start and UTC offset duration events
+```
+
+If the server itself was lost, install the service again and choose the same storage folder in the setup assistant.
+The index is rebuilt from the file names. Give the console the same name as before, so its recordings stay together.
+Back up `config.yaml` separately; it contains passwords.
+
+Recordings cannot be imported back into Protect. This is an archive, not an image of the console.
+
+## Good to know
+
+- **No login yet.** Anyone who can reach the port can watch recordings and change settings. Bind it to localhost and
+  put a reverse proxy with authentication in front, or keep it in a VPN. See [SECURITY.md](SECURITY.md).
+- **Storage marker.** The file `.protect-remote` in the storage folder proves that a share is mounted. If it is
+  missing, nothing is written, so a lost mount never fills the system disk.
+- **H.265.** Cameras set to *Enhanced* encoding record H.265, which some browsers cannot play. Downloads still work.
+- **Clips that fail** are tried 8 times over about two hours. After that, *Status → Try again* repeats them.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE). Not affiliated with Ubiquiti.

@@ -1,0 +1,255 @@
+import asyncio
+import time
+
+import pytest
+from conftest import until
+from fake_protect import MP4
+
+from protect_remote import backup, protect
+from protect_remote.backup import Worker, kinds_of, wants
+from protect_remote.config import Cameras, Instance
+from protect_remote.protect import AuthError, CertificateChanged, Offline, ProtectClient, ProtectError
+
+
+def done(store):
+    return store.stats("home").get("done", {}).get("count", 0)
+
+
+async def with_worker(inst, store, body):
+    worker = Worker(inst, store)
+    task = asyncio.create_task(worker.run())
+    try:
+        await body(worker)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def synced(inst, store):
+    worker = Worker(inst, store)
+    worker.client = ProtectClient(inst)
+    try:
+        return await worker.sync()
+    finally:
+        await worker.client.close()
+
+
+def test_backfill_and_live_event(console, archive):
+    async def test(fake, inst):
+        for i in range(5):
+            fake.add_event(ago=3600 * (i + 1))
+
+        async def body(worker):
+            await until(lambda: done(archive) == 5 and fake.sockets)
+            await fake.announce(fake.add_event("cam2", "smartDetectZone", 12, 12, ["person"]))
+            await until(lambda: done(archive) == 6)
+
+        await with_worker(inst, archive, body)
+        newest = archive.clips({})[0]
+        assert newest["kinds"] == "person"
+        assert archive.file(newest["id"]).read_bytes() == MP4
+        assert fake.logins == 1
+        assert fake.max_parallel == 1
+        assert not list(archive.root.rglob("*.part"))
+
+    console(test)
+
+
+def test_paging_finds_every_event(console, archive, monkeypatch):
+    monkeypatch.setattr(protect, "PAGE", 10)
+
+    async def test(fake, inst):
+        for i in range(35):
+            fake.add_event(ago=60 + i)
+        assert await synced(inst, archive) == 35
+        assert await synced(inst, archive) == 0
+
+    console(test)
+
+
+def test_running_event_is_fetched_when_it_ends(console, archive):
+    async def test(fake, inst):
+        event = fake.add_event(ago=7200, length=None)
+        worker = Worker(inst, archive)
+        worker.client = ProtectClient(inst)
+        assert await worker.sync() == 0
+        event["end"] = event["start"] + 7000_000
+        assert await worker.sync() == 1
+        await worker.client.close()
+
+    console(test)
+
+
+def test_selection_of_cameras_and_events(console, archive):
+    async def test(fake, inst):
+        fake.cameras.append(fake.camera("cam3", "Off", "never"))
+        fake.add_event("cam1", "motion")
+        fake.add_event("cam2", "motion")
+        fake.add_event("cam3", "motion")
+        fake.add_event("cam1", "smartDetectZone", smart=["person"])
+        fake.add_event("gone", "motion")
+        await synced(inst, archive)
+        rows = archive.db.execute("SELECT camera, kinds FROM clips").fetchall()
+        assert sorted(map(tuple, rows)) == [("cam1", "person")]
+        # Changing the selection looks at the whole period again.
+        inst.events, inst.cameras = ["motion"], Cameras("include", ["cam2"])
+        await synced(inst, archive)
+        rows = archive.db.execute("SELECT camera, kinds FROM clips").fetchall()
+        assert sorted(map(tuple, rows)) == [("cam2", "motion")]
+
+    console(test, events=["person"], cameras=Cameras("exclude", ["cam2"]))
+
+
+def test_continuous_footage_only_of_cameras_that_always_record(console, archive):
+    async def test(fake, inst):
+        fake.cameras.append(fake.camera("cam3", "Yard", "always"))
+        count = await synced(inst, archive)
+        assert 5 <= count <= 6
+        clips = archive.db.execute("SELECT * FROM clips ORDER BY start").fetchall()
+        assert {c["camera"] for c in clips} == {"cam3"}
+        assert all(a["end"] == b["start"] for a, b in zip(clips, clips[1:], strict=False))
+
+    console(test, events=["continuous"], backfill_days=1 / 24)
+
+
+def test_old_protect_version_without_new_event_types(console, archive):
+    async def test(fake, inst):
+        fake.known_types = {"motion", "ring", "smartDetectZone", "smartAudioDetect"}
+        fake.add_event()
+        assert await synced(inst, archive) == 1
+
+    console(test)
+
+
+@pytest.mark.parametrize("mode", ["error", "truncated", "html"])
+def test_bad_clip_is_not_saved_and_backs_off(console, archive, mode):
+    async def test(fake, inst):
+        fake.export_mode = mode
+        fake.add_event()
+
+        async def body(worker):
+            await until(lambda: fake.exports)
+            await asyncio.sleep(0.5)
+
+        await with_worker(inst, archive, body)
+        clip = archive.db.execute("SELECT * FROM clips").fetchone()
+        assert (clip["status"], clip["attempts"]) == ("pending", 1)
+        assert clip["error"]
+        assert len(fake.exports) == 1
+        assert not [p for p in (archive.root / "home").rglob("*") if p.is_file()]
+
+    console(test)
+
+
+def test_broken_storage_does_not_hammer_the_console(console, archive):
+    """The predecessor crashed consoles by downloading over and over while its target was unavailable."""
+
+    async def test(fake, inst):
+        fake.add_event()
+        (archive.root / ".protect-remote").unlink()
+
+        async def body(worker):
+            await until(lambda: worker.online)
+            await asyncio.sleep(0.5)
+
+        await with_worker(inst, archive, body)
+        assert fake.exports == []
+        clip = archive.db.execute("SELECT * FROM clips").fetchone()
+        assert (clip["status"], clip["attempts"]) == ("pending", 0)
+
+    console(test)
+
+
+def test_expired_session_logs_in_again_once(console):
+    async def test(fake, inst):
+        client = ProtectClient(inst)
+        await client.cameras()
+        fake.sessions.clear()
+        await asyncio.gather(client.cameras(), client.cameras(), client.cameras())
+        await client.close()
+        assert fake.logins == 2
+
+    console(test)
+
+
+def test_wrong_password_and_unreachable(console):
+    async def test(fake, inst):
+        client = ProtectClient(inst)
+        client.inst.password = "wrong"
+        with pytest.raises(AuthError, match="wrong username or password"):
+            await client.cameras()
+        assert fake.logins == 1
+        await fake.stop()
+        with pytest.raises(Offline):
+            await client.cameras()
+        await client.close()
+
+    console(test)
+
+
+def test_changed_certificate_is_refused_before_the_password_is_sent(console, cert):
+    async def test(fake, inst):
+        inst.fingerprint = "00" * 32
+        client = ProtectClient(inst)
+        with pytest.raises(CertificateChanged) as err:
+            await client.cameras()
+        await client.close()
+        assert err.value.fingerprint == cert[2]
+        assert fake.logins == 0
+        assert await protect.fetch_fingerprint("127.0.0.1", fake.port) == cert[2]
+
+    console(test)
+
+
+def test_reconnects_after_an_outage(console, archive, cert, monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(backup.asyncio, "sleep", lambda s: real_sleep(min(s, 0.1)))
+
+    async def test(fake, inst):
+        async def body(worker):
+            await until(lambda: worker.online and fake.sockets)
+            await fake.stop()
+            await until(lambda: not worker.online)
+            assert worker.error
+            fake.add_event()
+            await fake.start(cert[0], cert[1])
+            await until(lambda: done(archive) == 1)
+
+        await with_worker(inst, archive, body)
+
+    console(test)
+
+
+def test_bandwidth_limit(console, tmp_path):
+    async def test(fake, inst):
+        inst.max_mbit = 4  # 300 kB take 0.6 s
+        client = ProtectClient(inst)
+        began = time.monotonic()
+        await client.download("cam1", 1, 2, tmp_path / "x.mp4")
+        assert time.monotonic() - began > 0.5
+        await client.close()
+
+    console(test)
+
+
+def test_kinds():
+    event = lambda kind, *smart: kinds_of({"type": kind, "smartDetectTypes": list(smart)})  # noqa: E731
+    assert event("motion") == ["motion"]
+    assert event("smartDetectZone", "vehicle", "person") == ["person", "vehicle"]
+    assert event("smartAudioDetect", "alrmSmoke") == ["audio"]
+    assert event("smartDetectLine") == ["smart"]
+    inst = Instance(events=["person"])
+    assert wants(inst, ["person", "vehicle"])
+    assert not wants(inst, ["vehicle"])
+    assert wants(inst, ["drone"])  # unknown detections are never dropped silently
+    assert not wants(Instance(events=[]), ["drone"])
+
+
+def test_mp4_check(tmp_path):
+    file = tmp_path / "x.mp4"
+    file.write_bytes(MP4)
+    protect.check_mp4(file)
+    for bad in (b"", MP4[:1000], b"<html>nope</html>"):
+        file.write_bytes(bad)
+        with pytest.raises(ProtectError):
+            protect.check_mp4(file)

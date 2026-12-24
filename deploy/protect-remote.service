@@ -1,0 +1,20 @@
+[Unit]
+Description=UniFi Protect Remote
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+User=protect-remote
+ExecStart=/opt/protect-remote/bin/protect-remote -c /var/lib/protect-remote/config.yaml
+StateDirectory=protect-remote
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The folder for recordings must be writable:
+ReadWritePaths=/backup
+
+[Install]
+WantedBy=multi-user.target

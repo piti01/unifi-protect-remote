@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>UniFi Protect Remote</title>
+<link rel="icon" href="static/icon.svg">
+<link rel="stylesheet" href="static/style.css">
+<script src="static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="#/"><img src="static/icon.svg" alt="" width="24" height="24">Protect Remote</a>
+  <nav id="nav" hidden>
+    <a href="#/">Recordings</a>
+    <a href="#/status">Status<span id="alarm" class="dot bad" hidden></span></a>
+    <a href="#/settings">Settings</a>
+  </nav>
+</header>
+<main id="main"></main>
+<dialog id="player" aria-label="Recording">
+  <video controls playsinline></video>
+  <div class="player-bar">
+    <div class="grow"><strong id="p-title"></strong><div id="p-sub" class="muted"></div></div>
+    <button id="p-older">Older</button>
+    <button id="p-newer">Newer</button>
+    <a class="button" id="p-download">Download</a>
+    <button id="p-close" class="primary">Close</button>
+  </div>
+  <p id="p-error" class="note bad" hidden>This browser cannot play the recording. Cameras set to “Enhanced” encoding
+    record H.265, which not every browser supports. Download it and play it with VLC, for example.</p>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
