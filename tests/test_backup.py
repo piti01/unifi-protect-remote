@@ -203,6 +203,23 @@ def test_changed_certificate_is_refused_before_the_password_is_sent(console, cer
     console(test)
 
 
+def test_certificate_check_can_be_skipped_or_strict(console):
+    async def test(fake, inst):
+        inst.tls = "skip"
+        inst.fingerprint = "00" * 32  # a leftover pin must not matter
+        client = ProtectClient(inst)
+        assert len(await client.cameras()) == 2
+        await client.close()
+        inst.tls = "verify"
+        client = ProtectClient(inst)
+        with pytest.raises(Offline, match="certificate"):
+            await client.cameras()
+        await client.close()
+        assert fake.logins == 1
+
+    console(test)
+
+
 def test_reconnects_after_an_outage(console, archive, cert, monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(backup.asyncio, "sleep", lambda s: real_sleep(min(s, 0.1)))

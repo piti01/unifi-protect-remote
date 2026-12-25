@@ -49,6 +49,7 @@ def test_broken_file_is_reported_and_kept(tmp_path):
         ({"enabled": "no"}, "true or false"),
         ({"alerts": {"to": ["a@b.c\nBcc: x@y.z"]}}, "invalid e-mail"),
         ({"fingerprint": "abc"}, "SHA-256"),
+        ({"tls": "maybe"}, "tls must be"),
         ({"port": 0}, "invalid port"),
     ],
 )

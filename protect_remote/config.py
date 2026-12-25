@@ -57,8 +57,8 @@ class Instance:
     port: int = 443
     username: str = ""
     password: str = ""
-    verify_tls: bool = False
-    fingerprint: str = ""  # SHA-256 of the console's certificate, pinned when verify_tls is off
+    tls: str = "pin"  # pin: only the certificate in `fingerprint` | verify: public authority | skip: no check
+    fingerprint: str = ""  # SHA-256 of the console's certificate
     cameras: Cameras = field(default_factory=Cameras)
     events: list[str] = field(default_factory=lambda: list(DEFAULT_KINDS))
     backfill_days: float = 7
@@ -144,6 +144,8 @@ def parse(data: Any) -> Config:
             raise ConfigError(f"{label}: username and password are required")
         if not 1 <= inst.port <= 65535:
             raise ConfigError(f"{label}: invalid port")
+        if inst.tls not in ("pin", "verify", "skip"):
+            raise ConfigError(f"{label}: tls must be pin, verify or skip")
         inst.fingerprint = inst.fingerprint.replace(":", "").lower()
         if not re.fullmatch(r"([0-9a-f]{64})?", inst.fingerprint):
             raise ConfigError(f"{label}: fingerprint must be a SHA-256 hash")

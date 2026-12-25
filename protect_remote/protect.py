@@ -111,8 +111,8 @@ class ProtectClient:
         self.inst = inst
         host = f"[{inst.host}]" if ":" in inst.host else inst.host
         self.base = f"https://{host}:{inst.port}"
-        self.ssl: bool | aiohttp.Fingerprint = inst.verify_tls
-        if not inst.verify_tls and inst.fingerprint:
+        self.ssl: bool | aiohttp.Fingerprint = inst.tls == "verify"
+        if inst.tls == "pin" and inst.fingerprint:
             self.ssl = aiohttp.Fingerprint(bytes.fromhex(inst.fingerprint))
         self._login_lock = asyncio.Lock()
         self._logged_in = 0.0

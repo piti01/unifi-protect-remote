@@ -285,15 +285,17 @@ function connectionForm(inst, onconnect) {
   const resetPin = () => (inst.fingerprint = "");
   const host = field(inst, "host", "Address", { placeholder: "192.168.1.1", hint: "IP or host name of the console", spellcheck: false });
   const port = field(inst, "port", "Port", { type: "number" });
+  const tls = field(inst, "tls", "Certificate check", { options: {
+    pin: "Remember this console's certificate", verify: "Require a public authority", skip: "Skip, accept any certificate" },
+    hint: "Skipping is less secure: a fake console could read the password. Use it in trusted networks or a VPN." });
+  tls.addEventListener("input", resetPin);
   host.addEventListener("input", resetPin);
   port.addEventListener("input", resetPin);
   return h("div", {},
     h("div", { className: "fields" },
       field(inst, "name", "Name", { placeholder: "Home" }), host, port,
       field(inst, "username", "Username", { autocomplete: "off", hint: "Local-access-only account, without two-factor login" }),
-      field(inst, "password", "Password", { type: "password" })),
-    check("Require a certificate from a public authority (default: remember the console's own certificate)",
-      inst.verify_tls, (on) => { inst.verify_tls = on; resetPin(); }),
+      field(inst, "password", "Password", { type: "password" }), tls),
     h("div", { className: "actions" }, button), result);
 }
 

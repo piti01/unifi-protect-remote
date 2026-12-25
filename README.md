@@ -53,7 +53,8 @@ If you store recordings elsewhere, change `ReadWritePaths` in the service file, 
 3. Reach the console from the server through a **VPN**, such as WireGuard. Do not expose the console to the internet.
 
 The first connection remembers the console's certificate. If it changes later, the service refuses to send the
-password until you confirm the new certificate under *Settings → Connect*, then *Save*.
+password until you confirm the new certificate under *Settings → Connect*, then *Save*. If your console changes its
+certificate often, set *Certificate check* to *Skip* (`tls: skip`), preferably only within a VPN.
 
 ## Configuration
 

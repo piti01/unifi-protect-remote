@@ -191,7 +191,7 @@ async def test_instance(request: web.Request) -> web.Response:
     data.pop("known_cameras", None)
     _restore_password(data, _instance(service, data.get("id")))
     inst = conf.parse({"instances": [data]}).instances[0]
-    if not inst.verify_tls and not inst.fingerprint:
+    if inst.tls == "pin" and not inst.fingerprint:
         inst.fingerprint = await fetch_fingerprint(inst.host, inst.port)
     client = ProtectClient(inst)
     try:

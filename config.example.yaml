@@ -19,8 +19,8 @@ instances:             # one entry per UniFi Protect console
   port: 443
   username: backup     # local-access-only account
   password: change-me
-  verify_tls: false    # true: require a certificate from a public authority
-  fingerprint: ''      # SHA-256 of the console's own certificate. Empty means unchecked!
+  tls: pin             # pin: only the certificate below. verify: public authority. skip: accept any certificate
+  fingerprint: ''      # for pin: SHA-256 of the console's certificate. Empty means unchecked!
   cameras:
     mode: exclude      # exclude: all but these, new ones join. include: only these
     ids: []
