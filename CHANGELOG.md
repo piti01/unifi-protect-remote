@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12c
+
 - The tabs of a console are centered, and the switch for new cameras stands out above the list of cameras.
 
 ## 2026-12b
