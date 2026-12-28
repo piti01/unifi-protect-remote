@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12a
+
 - The web interface and e-mails are available in English and German. The interface follows the browser and can be
   switched at the top.
 - Recordings are shown per console, with a timeline that shows when something was recorded. Drag over it to choose a period.
