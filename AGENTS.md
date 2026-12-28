@@ -45,7 +45,7 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
    moves forward only after a complete check. Unknown detection types are kept.
 3. **A file with its final name is complete.** Write to `.part`, check, fsync, rename.
 4. **Never delete because the console is silent.** Retention counts from the newest recording. Deletions on the
-   console are not mirrored.
+   console are not mirrored. What a user deletes stays in the index as `deleted`, or `sync()` would fetch it again.
 5. **An unmounted share is an error, not an empty folder.** Only `open_storage()` creates the marker file, once for each
    folder. A console can have its own folder, and a clip stays in the folder it was saved to (`root` in the index), so
    always ask `root_of()` or `locate()`.

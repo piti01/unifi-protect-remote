@@ -106,6 +106,36 @@ export const act = (fn) => async (event) => {
   }
 };
 
+/** Ask before something important happens. `choices` is [[value, text, class], ...]. Resolves to a value, or null for cancel. */
+export function ask(title, text, choices) {
+  return new Promise((resolve) => {
+    const box = h("dialog", { className: "ask", ariaLabel: title }, h("h2", {}, title), h("p", {}, text),
+      h("div", { className: "actions" }, h("button", { onclick: () => box.close() }, t("Cancel")),
+        choices.map(([value, label, className]) => h("button", { className, onclick: () => box.close(value) }, label))));
+    const leave = () => box.close();
+    addEventListener("hashchange", leave);
+    box.addEventListener("close", () => { removeEventListener("hashchange", leave); box.remove(); resolve(box.returnValue || null); });
+    document.body.append(box);
+    box.showModal(); // the first button, cancel, has the focus
+  });
+}
+
+/** A ring with a line of text for something that takes a while. `part` is 0 to 1, or null when nobody knows. */
+export function progress() {
+  const arc = svg("circle", { class: "arc", cx: 22, cy: 22, r: 18, pathLength: 100 });
+  const ring = h("span", { className: "progress" }, svg("svg", { viewBox: "0 0 44 44", "aria-hidden": "true" },
+    svg("circle", { cx: 22, cy: 22, r: 18 }), arc), icon("check"));
+  const title = h("strong"), detail = h("small", { className: "muted" });
+  const node = h("div", { className: "working", role: "status" }, ring, h("span", {}, title, detail));
+  return { node, show(text, more = "", part = null) {
+    ring.classList.toggle("spin", part === null);
+    ring.classList.toggle("finished", part === 1);
+    arc.setAttribute("stroke-dasharray", part === null ? "28 72" : `${100 * part} 100`);
+    title.textContent = text;
+    detail.textContent = more;
+  } };
+}
+
 /** A row of buttons of which one is active. `options` is [[value, text or nodes], ...]. */
 export function segments(options, current, onpick, className = "") {
   const box = h("div", { className: "segments " + className, role: "group" });

@@ -16,7 +16,7 @@ import time
 import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import aiohttp
 
@@ -89,6 +89,12 @@ def decode_update(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
         frames.append(json.loads(raw) if fmt == 1 else {})
         pos += 8 + size
     return frames[0], frames[1]
+
+
+def _create(target: Path) -> BinaryIO:
+    """The folder is made only now, because deleting recordings meanwhile removes empty ones."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target.open("wb")
 
 
 def check_mp4(path: Path) -> None:
@@ -227,7 +233,7 @@ class ProtectClient:
         size = 0
         # Disk access runs in threads: a hanging network mount must not freeze the web interface.
         try:
-            file = await asyncio.to_thread(target.open, "wb")
+            file = await asyncio.to_thread(_create, target)
             try:
                 while chunk := await _read(resp):
                     await asyncio.to_thread(file.write, chunk)

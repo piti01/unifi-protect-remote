@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Recordings are shown in pages of 25, 50, 100 or all at once.
+- Select single recordings or a whole page, and download them as a ZIP file or delete them. A ring shows how far the ZIP
+  file is. This replaces “Download all”.
+- When you remove a console or stop backing up a camera, you are asked whether to keep or delete its recordings.
+- Recordings that you delete here are not fetched from the console again.
+- The settings of a console have the same compact tabs on every screen.
+
 ## 2026-12e
 
 - Each console can have its own folder for recordings (`storage` of the console). Existing recordings stay where they are.

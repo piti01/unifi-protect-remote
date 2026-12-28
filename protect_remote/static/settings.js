@@ -1,5 +1,5 @@
 // The settings page and the setup assistant.
-import { act, api, cameras, h, icon, kindName, lang, segments, t, toast } from "./ui.js";
+import { act, api, ask, cameras, h, icon, kindName, lang, recordings, segments, size, t, toast } from "./ui.js";
 
 /** One line of a form: what it is on the left, the controls on the right. */
 const line = (tag, label, hint, ...controls) => h(tag, { className: "field" },
@@ -79,13 +79,15 @@ async function testConnection(inst) {
   return t("Connected, {cameras} found.", { cameras: cameras(found.cameras.length) });
 }
 
+const backedUp = (inst, id) => inst.cameras.ids.includes(id) === (inst.cameras.mode === "include");
+
 /** What to save: a default for the console, and for each camera whether it is backed up and with which events. */
 function cameraForm(inst, kinds) {
   const known = inst.known_cameras || [];
   const ids = new Set([...inst.cameras.ids, ...Object.keys(inst.camera_events)]);
   const gone = [...ids].filter((id) => !known.some((c) => c.id === id))
     .map((id) => ({ id, name: t("Unknown camera {id}", { id: id.slice(-6) }) }));
-  const wanted = (id) => inst.cameras.ids.includes(id) === (inst.cameras.mode === "include");
+  const wanted = (id) => backedUp(inst, id);
   const names = (list) => (list.length ? list.map(kindName).join(", ") : t("Nothing"));
   const warning = h("p", { className: "note" }, t("Continuous recording copies the full footage of cameras that record around the clock. " +
     "This needs a lot of space and bandwidth and puts constant load on the console."));
@@ -205,6 +207,10 @@ const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "stora
 
 // --- settings page ---
 
+/** Number and size of the recordings of a console or of one camera. */
+const amount = (instance, camera = "") => api("clips?" + new URLSearchParams({ instance, camera, limit: 1 }));
+const keepOrDelete = (count) => [["delete", t("Delete {recordings}", { recordings: recordings(count) }), "danger"], ["keep", t("Keep recordings"), "primary"]];
+
 // Unsaved changes survive a visit to another page or a change of the language.
 let draft = null;
 const tabs = {}; // console id -> the part of its settings that is open
@@ -220,10 +226,31 @@ export async function settingsPage(main, opened = null) {
   const { cfg, saved } = draft;
   const { kinds } = await api("status");
 
+  /** Cameras with recordings that are backed up now, but no longer with the changed settings. */
+  async function dropped() {
+    const { archive } = await api("status");
+    return archive.filter(({ instance, id }) => {
+      const [before, after] = [saved, cfg].map((c) => c.instances.find((i) => i.id === instance));
+      return before && after && backedUp(before, id) && !backedUp(after, id);
+    });
+  }
   const save = act(async () => {
+    const gone = await dropped();
+    let choice = "keep";
+    if (gone.length) {
+      const found = await Promise.all(gone.map((c) => amount(c.instance, c.id)));
+      const sum = (key) => found.reduce((all, f) => all + f[key], 0);
+      choice = await ask(t("Stop backing up {names}?", { names: gone.map((c) => c.name).join(", ") }),
+        t("What should happen to the existing {recordings} ({size})? Deleting cannot be undone.", { recordings: recordings(sum("count")), size: size(sum("size")) }),
+        keepOrDelete(sum("count")));
+      if (!choice) return;
+    }
     await api("config", "PUT", cfg);
     draft = null;
-    toast(t("Saved."));
+    try {
+      if (choice === "delete") for (const c of gone) await api("clips/delete", "POST", { instance: c.instance, camera: c.id });
+      toast(t("Saved."));
+    } catch (err) { toast(t("Saved, but the recordings are still there: {reason}", { reason: err.message }), true); }
     await settingsPage(main, [...main.querySelectorAll("details.console[open]")].map((d) => d.dataset.id));
   });
   const discard = () => { draft = null; settingsPage(main); };
@@ -251,13 +278,20 @@ export async function settingsPage(main, opened = null) {
   const card = (inst) => {
     const connection = connectionForm(inst);
     const remove = act(async () => {
-      if (!confirm(t("Remove {name}? The backup stops at once. Its recordings are kept.", { name: inst.name }))) return;
+      const { count, size: bytes } = await amount(inst.id);
+      const choice = await ask(t("Remove {name}?", { name: inst.name }), count
+        ? t("The backup stops at once. What should happen to its {recordings} ({size})? Deleting cannot be undone.", { recordings: recordings(count), size: size(bytes) })
+        : t("The backup stops at once."), count ? keepOrDelete(count) : [["keep", t("Remove console"), "danger solid"]]);
+      if (!choice) return;
       await api("instances/" + inst.id, "DELETE");
       for (const c of [cfg, saved]) {
         c.instances = c.instances.filter((i) => i.id !== inst.id);
         if (c.favorite === inst.id) c.favorite = c.instances[0]?.id || ""; // as the server does
       }
-      toast(t("{name} was removed. Its recordings are kept.", { name: inst.name }));
+      try {
+        if (choice === "delete") await api("clips/delete", "POST", { instance: inst.id });
+        toast(t("{name} was removed.", { name: inst.name }));
+      } catch (err) { toast(t("{name} was removed, but its recordings are still there: {reason}", { name: inst.name, reason: err.message }), true); }
       await settingsPage(main);
     });
     const about = (text) => h("p", { className: "muted" }, text);
@@ -273,15 +307,15 @@ export async function settingsPage(main, opened = null) {
           h("button", { className: "danger", onclick: remove }, icon("trash"), t("Remove console")))]],
     };
     const panel = h("div", { className: "panel" });
-    const show = (key) => { tabs[inst.id] = key; panel.replaceChildren(h("h2", { className: "short" }, parts[key][0]), ...parts[key][3]()); };
+    const show = (key) => { tabs[inst.id] = key; panel.replaceChildren(h("h2", {}, parts[key][0]), ...parts[key][3]()); };
     const current = tabs[inst.id] || "cameras";
     show(current);
     const box = h("details", { className: "card console", open: opened?.includes(inst.id) ?? cfg.instances.length === 1 },
       h("summary", {}, onOff(inst.enabled, (on) => (inst.enabled = on), t("Backup of {name} is active", { name: inst.name })),
         h("strong", { className: "name" }, inst.name), h("span", { className: "muted" }, inst.host), star(inst)),
-      // On a phone there is room for an icon and one word, and the full name stands above the content.
+      // An icon and one word fit everywhere and in every language. The full name stands above the content.
       segments(Object.entries(parts).map(([key, [title, symbol, word]]) => [key,
-        [icon(symbol), h("span", { className: "long" }, title), h("span", { className: "short" }, word)]]), current, show, "tabs"), panel);
+        [icon(symbol), h("span", { title }, word)]]), current, show, "tabs"), panel);
     box.dataset.id = inst.id;
     return box;
   };

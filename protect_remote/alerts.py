@@ -73,7 +73,7 @@ def problems(worker: Worker, store: Store, started: float, storage: str, free: f
         last = _when(contact) if contact else "never"
         found["offline"] = f"Last contact: {last}. {worker.error}" if worker.error else f"Last contact: {last}."
 
-    since = store.newest(inst.id) or float(store.get(worker.key("since"), "0"))
+    since = store.newest(inst.id, deleted=True) or float(store.get(worker.key("since"), "0"))
     if not since:
         store.set(worker.key("since"), now)
     elif (

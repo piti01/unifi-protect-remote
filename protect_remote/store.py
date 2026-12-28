@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS clips (
     kinds TEXT NOT NULL,             -- comma separated, e.g. "person,vehicle"
     start REAL NOT NULL,             -- Unix seconds
     end REAL NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',   -- pending, done, failed
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending, done, failed, deleted
     path TEXT,                       -- relative to root
     size INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -219,17 +219,19 @@ class Store:
 
     def drop_pending(self, instance: str) -> None:
         """Forget what is not downloaded yet, because the selection of cameras or events changed."""
-        self.db.execute("DELETE FROM clips WHERE instance=? AND status!='done'", (instance,))
+        self.db.execute("DELETE FROM clips WHERE instance=? AND status IN ('pending', 'failed')", (instance,))
 
     def forget(self, instance: str) -> None:
         """The console was removed. Its recordings stay, everything else goes."""
-        self.drop_pending(instance)
+        self.db.execute("DELETE FROM clips WHERE instance=? AND status!='done'", (instance,))
         self.db.execute("DELETE FROM cameras WHERE instance=?", (instance,))
         self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?)=?", (len(instance) + 1, f"{instance}:"))
 
-    def newest(self, instance: str) -> float:
+    def newest(self, instance: str, deleted: bool = False) -> float:
+        """End of the newest recording, on request also of those that someone deleted here."""
         row = self.db.execute(
-            "SELECT max(start), end FROM clips WHERE instance=? AND status='done'", (instance,)
+            "SELECT max(start), end FROM clips WHERE instance=? AND status IN ('done', ?)",
+            (instance, "deleted" if deleted else "done"),
         ).fetchone()
         return row[1] or 0.0
 
@@ -247,9 +249,38 @@ class Store:
         ).fetchall()
 
     async def prune(self, instance: str, days: float) -> int:
-        """Delete expired recordings. Files go first, so a failure is simply repeated next time."""
+        """Delete expired recordings."""
+        count, error = await self._remove(self.expired(instance, days), "DELETE FROM clips WHERE id=?")
+        if count:
+            log.info("[%s] removed %d expired clips", instance, count)
+        if error:
+            raise error
+        return count
+
+    async def delete(self, clips: list[sqlite3.Row], consoles: Collection[str]) -> int:
+        """Delete recordings because someone asked for it.
+
+        They stay in the index as deleted, or the next check would fetch them from the console again. Only for
+        consoles that are not in `consoles` any more, nothing remains.
+        """
+        count, error = await self._remove(
+            clips, "UPDATE clips SET status='deleted', root=NULL, path=NULL, size=0 WHERE id=?"
+        )
+        self.db.execute(
+            "DELETE FROM clips WHERE status='deleted' AND instance NOT IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(consoles)),),
+        )
+        log.info("deleted %d clips on request", count)
+        if isinstance(error, OSError):
+            raise StorageError(f"Cannot delete recordings: {error.strerror}") from error
+        if error:
+            raise error
+        return count
+
+    async def _remove(self, clips: list[sqlite3.Row], sql: str) -> tuple[int, Exception | None]:
+        """Delete files, then run `sql` for each clip. In this order, a failure is simply repeated next time."""
         by_root: dict[str | None, list[sqlite3.Row]] = {}
-        for clip in self.expired(instance, days):
+        for clip in clips:
             by_root.setdefault(clip["root"], []).append(clip)
         count, error = 0, None
         for root, old in by_root.items():
@@ -260,20 +291,18 @@ class Store:
                 except (StorageError, OSError) as err:  # a former folder that is gone must not stop the others
                     error = err
                     break
-                self.db.executemany("DELETE FROM clips WHERE id=?", [(c["id"],) for c in part])
+                self.db.execute("BEGIN")
+                self.db.executemany(sql, [(c["id"],) for c in part])
+                self.db.execute("COMMIT")
                 count += len(part)
-        if count:
-            log.info("[%s] removed %d expired clips", instance, count)
-        if error:
-            raise error
-        return count
+        return count, error
 
     def _delete_files(self, root: Path | None, paths: list[str]) -> None:
         self.check_mounted(root)
         for path in paths:
             file = root / path
             file.unlink(missing_ok=True)
-            for folder in list(file.parents)[:2]:  # day, camera
+            for folder in list(file.parents)[:3]:  # day, camera, console
                 try:
                     folder.rmdir()
                 except OSError:  # not empty
@@ -306,7 +335,8 @@ class Store:
 
     def stats(self, instance: str) -> dict[str, dict[str, int]]:
         rows = self.db.execute(
-            "SELECT status, count(*) AS n, sum(size) AS size FROM clips WHERE instance=? GROUP BY status",
+            "SELECT status, count(*) AS n, sum(size) AS size FROM clips WHERE instance=? AND status!='deleted' "
+            "GROUP BY status",
             (instance,),
         )
         return {r["status"]: {"count": r["n"], "size": r["size"]} for r in rows}
@@ -324,9 +354,9 @@ class Store:
             if query.get(key):
                 where.append(clause)
                 args.append(query[key])
-        if ids := query.get("ids"):
-            where.append(f"id IN ({','.join('?' * len(ids))})")
-            args += ids
+        if "ids" in query:  # as JSON, because the number of parameters is limited
+            where.append("id IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(query["ids"]))
         return " AND ".join(where), args
 
     def clips(self, query: dict[str, Any], limit: int = -1, offset: int = 0) -> list[sqlite3.Row]:

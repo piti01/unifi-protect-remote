@@ -270,7 +270,6 @@ class Worker:
         path = self.store.clip_path(clip)
         final: Path = root / path
         part = final.with_suffix(".part")
-        await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
         try:
             size = await self.client.download(clip["camera"], clip["start"], clip["end"], part)
             await asyncio.to_thread(_commit, part, final)

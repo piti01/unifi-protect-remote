@@ -281,7 +281,7 @@ async def story(film: Film) -> None:
         "document.querySelector('details.console summary .name')", "document.querySelector('details[open]')"
     )
     await film.shot(1900)
-    await film.click(button("Storage and retention"))
+    await film.click(button("Storage"))
     await film.shot(1900)
 
 

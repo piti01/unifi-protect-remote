@@ -89,8 +89,11 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | `retention_days` | How long recordings are kept, counted back from the **newest recording**. |
 
 Retention is counted from the newest recording on purpose. If the console is gone, nothing new arrives, and so
-nothing expires. Recordings that are deleted on the console are never deleted here. Removing a console from the
-settings stops its backup at once and keeps its recordings, which then no longer expire.
+nothing expires. Recordings that are deleted on the console are never deleted here.
+
+When you remove a console or stop backing up a camera, the web interface asks whether to keep or delete the recordings.
+Kept ones of a removed console no longer expire. Recordings that you delete here stay deleted: they are not fetched from
+the console again, unless you remove the console and add it anew.
 
 ## Alerts
 

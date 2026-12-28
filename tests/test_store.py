@@ -169,3 +169,28 @@ def test_usage_adds_up(archive):
     usage = archive.usage("home")
     assert {c["id"]: c["size"] for c in usage["camera"]} == {"cam1": 11, "cam2": 100}
     assert {k["id"]: k["size"] for k in usage["kind"]} == {"several": 1, "person": 110}
+
+
+def test_deleting_a_camera(archive):
+    gone, kept = add_done(archive, "a", 1), add_done(archive, "b", 2, camera="cam2")
+    archive.add([("home", "c", "cam1", "Front Door", "motion", 5, 9, 0)])
+    newest = archive.newest("home")
+    clips = archive.clips({"instance": "home", "camera": "cam1"})
+    assert asyncio.run(archive.delete(clips, ["home"])) == 1
+    assert (gone.exists(), kept.exists()) == (False, True)
+    assert [c["id"] for c in archive.usage("home")["camera"]] == ["cam2"]
+    assert archive.newest("home") < newest
+    assert archive.newest("home", deleted=True) == newest  # deleting is no reason for an alert
+    archive.drop_pending("home")
+    assert archive.add([("home", "a", "cam1", "Front Door", "motion", 5, 9, 0)]) == 0  # not fetched again
+    assert asyncio.run(archive.prune("home", 0.5)) == 0
+    assert archive.count({"ids": []}) == (0, 0)
+
+
+def test_nothing_is_forgotten_if_deleting_fails(archive, tmp_path):
+    file = add_done(archive, "a", 1)
+    (tmp_path / "videos" / MARKER).unlink()
+    with pytest.raises(StorageError, match="not mounted"):
+        asyncio.run(archive.delete(archive.clips({}), ["home"]))
+    assert file.exists()
+    assert archive.count({})[0] == 1

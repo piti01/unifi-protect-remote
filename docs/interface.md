@@ -11,33 +11,35 @@ writes it. A pull request that breaks one is not merged. `tests/test_interface.p
 2. **Controls line up.** They start at the same left edge, number fields have the same width, and switches sit at the
    right edge. Words before a field ("after", "at") have a fixed width, so that they do not shift it.
 3. **Units stand behind the field**, never in the name: "Keep recordings [30] days", not "Keep recordings, days". ✓
-4. **Group by tabs, do not stack.** The settings of a console are tabs made with `segments()`, centered above their content. A new setting goes into
-   the tab it belongs to. Do not add folding sections; only consoles and cameras, which are lists, fold.
-   On a phone, the tabs are one row of icons with one word each, and the full name stands above the content.
+4. **Group by tabs, do not stack.** The settings of a console are tabs made with `segments()`, centered
+   above their content: an icon and one word each, on every screen, with the full name above the content. A new setting
+   goes into the tab it belongs to. Do not add folding sections; only consoles and cameras, which are lists, fold.
 5. **Reuse what is there:** `.card`, `.fields`, `.segments`, `.pills`, `.note`, `.actions`, `onOff()`. Write new CSS
    only if none of them fits.
 6. **Colors come from the variables** at the top of `style.css`, so that light and dark both work. No colors and no
    inline styles in JavaScript, except measured values such as a position on the timeline. ✓
 7. **It works on a phone.** At 375 pixels nothing scrolls sideways, and controls move below their names.
+8. **Ask before deleting recordings**, with `ask()`: how many, how large, and that it cannot be undone. Cancel comes first
+   and has the focus. Never delete recordings as a side effect of another setting; offer to keep them.
+9. **Show that work goes on.** Whatever can take longer than a second shows `progress()`, with real numbers if there are any.
 
 ## Words
 
-8. **Names say what the user gets**, not how it works inside: "Download speed", not "Load on the console"; "Address and
-   login", not "Connection". Someone who sees the name alone must know what is behind it.
-9. **Explain in one short sentence** what is not obvious, as a hint or at the top of a tab: what happens, and when to
-   choose another value.
-10. **English and German**, as described in [AGENTS.md](../AGENTS.md). ✓
+10. **Names say what the user gets**, not how it works inside: "Download speed", not "Load on the console"; "Address and
+    login", not "Connection". Someone who sees the name alone must know what is behind it.
+11. **Explain in one short sentence** what is not obvious, as a hint or at the top of a tab: what happens, and when to
+    choose another value.
+12. **English and German**, as described in [AGENTS.md](../AGENTS.md). ✓
 
 ## Alerts
 
-11. **Every alert can be switched off for each console**, and is on by default, also for existing configurations. ✓
-12. **Every limit can be set**, next to the switch, with a sensible default. Switching off keeps the limit.
-13. **Switching off stops the e-mail only.** The status keeps showing the problem.
-14. **The status and the e-mail use the same limit.** Never put a second, fixed limit into the interface.
-15. **One cause, one e-mail**, a reminder once a day, and an all-clear only when it is really resolved. A value that
+13. **Every alert can be switched off for each console**, and is on by default, also for existing configurations. ✓
+14. **Every limit can be set**, next to the switch, with a sensible default. Switching off keeps the limit.
+15. **Switching off stops the e-mail only.** The status keeps showing the problem.
+16. **The status and the e-mail use the same limit.** Never put a second, fixed limit into the interface.
+17. **One cause, one e-mail**, a reminder once a day, and an all-clear only when it is really resolved. A value that
     moves around its limit must not send an e-mail each time.
-
-16. **Consoles are independent.** Storage, its limits and its alerts are checked and shown for each console, because they
+18. **Consoles are independent.** Storage, its limits and its alerts are checked and shown for each console, because they
     may belong to different people. A problem of one never delays or hides anything of another.
 
 ## Before you are done

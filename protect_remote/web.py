@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import smtplib
 import zipfile
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from . import config as conf
 from .i18n import translate
 from .protect import CertificateChanged, ProtectClient, ProtectError, fetch_fingerprint
 from .service import Service
-from .store import StorageError
+from .store import StorageError, Store
 
 log = logging.getLogger(__name__)
 SERVICE = web.AppKey("service", Service)
@@ -26,6 +27,21 @@ STATIC = Path(__file__).parent / "static"
 FILES = {f.name for f in STATIC.iterdir()}
 CHECKED = web.AppKey("checked", set)  # connections that worked, so that saving does not log in again
 routes = web.RouteTableDef()
+
+
+@dataclass
+class Zip:
+    """A ZIP file that is put together while the browser downloads it."""
+
+    ids: list[int]
+    name: str
+    total: int  # bytes
+    done: int = 0
+    state: str = "waiting"  # waiting, running, done, failed
+    run: int = 0  # some phones ask twice, only the last request counts
+
+
+ZIPS = web.AppKey("zips", dict[str, Zip])
 
 
 class BadInput(Exception):
@@ -298,7 +314,6 @@ def _query(request: web.Request) -> dict[str, Any]:
     try:
         for key in ("since", "until"):
             query[key] = float(request.query.get(key) or 0)
-        query["ids"] = [int(i) for i in request.query.get("ids", "").split(",") if i][:1000]
     except ValueError as err:
         raise BadInput("Invalid filter") from err
     return query
@@ -309,12 +324,35 @@ async def clips(request: web.Request) -> web.Response:
     store, query = request.app[SERVICE].store, _query(request)
     try:
         offset = max(0, int(request.query.get("offset", 0)))
+        limit = max(0, int(request.query.get("limit", 100))) or -1  # 0 means all
     except ValueError as err:
         raise BadInput("Invalid offset") from err
     columns = ("id", "instance", "camera", "camera_name", "kinds", "start", "end", "size")
-    rows = [{c: r[c] for c in columns} for r in store.clips(query, 100, offset)]
+    rows = [{c: r[c] for c in columns} for r in store.clips(query, limit, offset)]
     count, size = store.count(query)
     return web.json_response({"clips": rows, "count": count, "size": size})
+
+
+def _ids(data: dict[str, Any]) -> list[int]:
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+        raise BadInput("No recordings selected")
+    return ids
+
+
+@routes.post("/api/clips/delete")
+async def delete_clips(request: web.Request) -> web.Response:
+    """Delete chosen recordings (ids), all of a camera, or all of a console that was removed before."""
+    service, data = request.app[SERVICE], await _json(request)
+    key, camera = data.get("instance"), data.get("camera")
+    if "ids" in data:
+        query = {"ids": _ids(data)}
+    elif key and (camera or not _instance(service, key)) and all(isinstance(v, str) for v in (key, camera or "")):
+        query = {"instance": key, "camera": camera}
+    else:
+        raise BadInput("No recordings selected")
+    count = await service.store.delete(service.store.clips(query), [i.id for i in service.config.instances])
+    return web.json_response({"count": count})
 
 
 @routes.get("/api/timeline")
@@ -360,21 +398,58 @@ class _Buffer:
         return data
 
 
-@routes.get("/api/zip")
+@routes.post("/api/zip")
+async def new_zip(request: web.Request) -> web.Response:
+    """Choose what goes into a ZIP file. It is made when the browser fetches it, without a temporary file."""
+    zips, ids = request.app[ZIPS], _ids(await _json(request))
+    count, size = request.app[SERVICE].store.count({"ids": ids})
+    if not count:
+        raise BadInput("No recordings selected")
+    while len(zips) >= 20:
+        del zips[next(iter(zips))]
+    key = secrets.token_hex(8)
+    zips[key] = Zip(ids, f"recordings-{datetime.now():%Y%m%d-%H%M%S}.zip", size)
+    return web.json_response({"id": key})
+
+
+def _zip(request: web.Request) -> Zip:
+    if job := request.app[ZIPS].get(request.match_info["id"]):
+        return job
+    raise web.HTTPNotFound
+
+
+@routes.get("/api/zip/{id}/progress")
+async def zip_progress(request: web.Request) -> web.Response:
+    job = _zip(request)
+    return web.json_response({"state": job.state, "done": job.done, "total": job.total})
+
+
+@routes.get("/api/zip/{id}")
 async def download_zip(request: web.Request) -> web.StreamResponse:
-    """Stream the selected clips (?ids=1,2) or everything a filter matches, without a temporary file."""
-    store, query = request.app[SERVICE].store, _query(request)
-    rows = store.clips(query)
-    if not rows:
-        raise web.HTTPNotFound(text=tr(request, "No recordings selected"))
-    name = f"recordings-{datetime.now():%Y%m%d-%H%M%S}.zip"
+    job = _zip(request)
     resp = web.StreamResponse(
-        headers={"Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{name}"'}
+        headers={"Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{job.name}"'}
     )
-    await resp.prepare(request)
+    job.run += 1
+    mine = job.run
+    job.state, job.done = "running", 0
+    result = "failed"
+    try:
+        await resp.prepare(request)
+        await _write_zip(request.app[SERVICE].store, job, mine, resp)
+        result = "done"
+    except ConnectionResetError:
+        log.info("ZIP download cancelled by the browser")
+    finally:
+        if job.run == mine:
+            job.state = result
+    return resp
+
+
+async def _write_zip(store: Store, job: Zip, mine: int, resp: web.StreamResponse) -> None:
     buffer, missing = _Buffer(), []
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:  # video does not compress
-        for row in rows:
+        for row in store.clips({"ids": job.ids}):
             try:
                 source = await asyncio.to_thread(store.locate(row).open, "rb")
             except OSError:
@@ -386,17 +461,19 @@ async def download_zip(request: web.Request) -> web.StreamResponse:
                     while chunk := await asyncio.to_thread(source.read, 1 << 20):
                         entry.write(chunk)
                         await resp.write(buffer.take())
+                        if job.run == mine:
+                            job.done += len(chunk)
         if missing:
             archive.writestr("MISSING.txt", "Not found in the storage folder:\n" + "\n".join(missing))
     await resp.write(buffer.take())
     await resp.write_eof()
-    return resp
 
 
 def create_app(service: Service) -> web.Application:
-    app = web.Application(middlewares=[errors, auth.middleware], client_max_size=1 << 20)
+    app = web.Application(middlewares=[errors, auth.middleware], client_max_size=1 << 22)
     app[SERVICE] = service
     app[CHECKED] = set()
+    app[ZIPS] = {}
     app.add_routes(routes)
 
     async def lifecycle(_: web.Application):

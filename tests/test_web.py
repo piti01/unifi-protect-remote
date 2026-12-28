@@ -3,13 +3,14 @@ import io
 import time
 import zipfile
 
+import aiohttp
 import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import until
 from fake_protect import MP4
 
-from protect_remote import auth
+from protect_remote import auth, web
 from protect_remote.service import Service
 from protect_remote.web import create_app
 
@@ -114,22 +115,95 @@ def test_list_play_and_download(site):
     site(test)
 
 
-def test_zip_of_selection_and_of_everything(site):
+def test_zip_of_a_selection(site):
     async def test(client, fake, form):
+        async def fetch(ids):
+            job = (await call(client, "POST", "/api/zip", {"ids": ids}))["id"]
+            progress = f"/api/zip/{job}/progress"
+            assert (await call(client, "GET", progress))["state"] == "waiting"
+            resp = await client.get(f"/api/zip/{job}")
+            assert "attachment" in resp.headers["Content-Disposition"]
+            data = await resp.read()
+            return zipfile.ZipFile(io.BytesIO(data)), await call(client, "GET", progress)
+
         store = await set_up(client, fake, form)
         ids = [c["id"] for c in (await call(client, "GET", "/api/clips"))["clips"]]
-        resp = await client.get(f"/api/zip?ids={ids[0]},{ids[1]}")
-        with zipfile.ZipFile(io.BytesIO(await resp.read())) as archive:
-            assert archive.testzip() is None
-            assert len(archive.namelist()) == 2
-            assert archive.read(archive.namelist()[0]) == MP4
+        archive, progress = await fetch(ids[:2])
+        assert archive.testzip() is None
+        assert len(archive.namelist()) == 2
+        assert archive.read(archive.namelist()[0]) == MP4
+        assert progress == {"state": "done", "done": 2 * len(MP4), "total": 2 * len(MP4)}
         store.file(ids[0]).unlink()
-        resp = await client.get("/api/zip")
-        with zipfile.ZipFile(io.BytesIO(await resp.read())) as archive:
-            assert sorted(archive.namelist())[0] == "MISSING.txt"
-            assert len(archive.namelist()) == 3
-        assert (await client.get("/api/zip?ids=999")).status == 404
-        assert (await client.get("/api/zip?ids=1;drop")).status == 400
+        archive, _ = await fetch([*ids, *range(10**6, 10**6 + 40000)])  # more than SQLite takes as parameters
+        assert sorted(archive.namelist())[0] == "MISSING.txt"
+        assert len(archive.namelist()) == 3
+        for bad in ({}, {"ids": []}, {"ids": [999]}, {"ids": ["1"]}, {"ids": "1"}):
+            await call(client, "POST", "/api/zip", bad, 400)
+        assert (await client.get("/api/zip/unknown")).status == 404
+
+    site(test)
+
+
+def test_a_failed_zip_is_reported(site, monkeypatch):
+    async def test(client, fake, form):
+        async def broken(*_):
+            raise OSError
+
+        await set_up(client, fake, form)
+        ids = [c["id"] for c in (await call(client, "GET", "/api/clips"))["clips"]]
+        job = (await call(client, "POST", "/api/zip", {"ids": ids}))["id"]
+        with monkeypatch.context() as patch:
+            patch.setattr(web, "_write_zip", broken)
+            with pytest.raises(aiohttp.ClientError):
+                await (await client.get(f"/api/zip/{job}")).read()
+        assert (await call(client, "GET", f"/api/zip/{job}/progress"))["state"] == "failed"
+        assert await (await client.get(f"/api/zip/{job}")).read()  # some phones ask a second time
+        assert (await call(client, "GET", f"/api/zip/{job}/progress"))["state"] == "done"
+
+    site(test)
+
+
+def test_pages(site):
+    async def test(client, fake, form):
+        await set_up(client, fake, form, events=5)
+
+        async def ages(query):
+            page = await call(client, "GET", "/api/clips?" + query)
+            assert page["count"] == 5
+            return [round((time.time() - c["start"]) / 3600) for c in page["clips"]]
+
+        assert await ages("limit=2") == [1, 2]
+        assert await ages("limit=2&offset=4") == [5]
+        assert await ages("limit=0") == [1, 2, 3, 4, 5]
+        await call(client, "GET", "/api/clips?limit=x", status=400)
+
+    site(test)
+
+
+def test_deleted_recordings_stay_deleted(site, tmp_path):
+    async def test(client, fake, form):
+        store = await set_up(client, fake, form)
+        first, *rest = (await call(client, "GET", "/api/clips"))["clips"]
+        file = store.file(first["id"])
+        assert await call(client, "POST", "/api/clips/delete", {"ids": [first["id"]]}) == {"count": 1}
+        assert not file.exists()
+        assert (await client.get(f"/api/clips/{first['id']}/video")).status == 404
+        # Other settings make the server look at the past days again.
+        cfg = await call(client, "GET", "/api/config")
+        cfg["instances"][0]["backfill_days"] = 6
+        contact = store.get("home:contact")
+        await call(client, "PUT", "/api/config", cfg)
+        await until(lambda: store.get("home:contact") != contact)
+        await asyncio.sleep(0.3)
+        assert store.stats("home") == {"done": {"count": 2, "size": 2 * len(MP4)}}
+        # All of a camera, but all of a console only after it was removed.
+        for bad in ({}, {"ids": []}, {"instance": "home"}, {"camera": "cam1"}, {"instance": ["home"], "camera": "x"}):
+            await call(client, "POST", "/api/clips/delete", bad, 400)
+        assert store.count({})[0] == 2
+        await call(client, "DELETE", "/api/instances/home", {})
+        assert await call(client, "POST", "/api/clips/delete", {"instance": "home"}) == {"count": 2}
+        assert store.db.execute("SELECT count(*) FROM clips").fetchone()[0] == 0
+        assert [f.name for f in (tmp_path / "videos").iterdir()] == [".protect-remote"]
 
     site(test)
 

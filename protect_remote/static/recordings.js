@@ -1,17 +1,22 @@
 // The recordings page: one console at a time, a timeline to pick a period, the list and the player.
-import { $, act, api, day, duration, format, h, icon, kindName, recordings, segments, size, t, time, toast } from "./ui.js";
+import { $, api, ask, day, duration, format, h, icon, kindName, number, progress, recordings, segments, size, t, time, toast } from "./ui.js";
 
 const DAY = 86400;
 const STEPS = [900, 3600, 3 * 3600, 6 * 3600, 12 * 3600, DAY, 2 * DAY, 7 * DAY, 28 * DAY]; // seconds per cell
 const MAX_CELLS = 170;
+const PER_PAGE = [25, 50, 100, 0]; // 0 is everything
+const BATCH = 200; // rows drawn at once, more follow while scrolling
 
 let favorite = null; // the favorite when the page was last shown
 const filter = { instance: "", camera: "", kind: "" };
 const view = { days: 7, end: 0 }; // visible part of the timeline: whole days, 0 days is everything, end 0 is today
 let range = null; // period chosen on the timeline, or null for the whole visible part
 const selected = new Map(); // id -> clip
-let clips = [];
-let total = { count: 0, size: 0 };
+let clips = []; // the current page
+let perPage = PER_PAGE.find((n) => String(n) === localStorage.getItem("perPage")) ?? 50;
+let pageNumber = 0;
+let working = null; // what the bar at the bottom shows while a ZIP file is made or recordings are deleted
+let drawBar = () => {};
 let generation = 0;
 let reload = () => {};
 let recount = () => {};
@@ -29,7 +34,7 @@ const tags = (clip) => clip.kinds.split(",").map((k) => h("span", { className: "
 /** Show another console, from its newest recordings on. */
 function choose(id) {
   Object.assign(filter, { instance: id, camera: "" });
-  view.end = 0;
+  view.end = pageNumber = 0;
   range = null;
   selected.clear();
 }
@@ -184,7 +189,8 @@ function timeline(onchange) {
   return { node, refresh, period };
 }
 
-export async function recordingsPage(main) {
+export async function recordingsPage(main, samePage = false) {
+  if (!samePage) pageNumber = 0;
   const status = await api("status");
   const archived = [...new Set(status.archive.map((c) => c.instance))];
   const consoles = [...status.instances, ...archived.filter((id) => !status.instances.some((i) => i.id === id))
@@ -192,14 +198,18 @@ export async function recordingsPage(main) {
   // Start with the favorite, also after it was changed. Otherwise stay where the user was.
   if (favorite !== status.favorite || !consoles.some((c) => c.id === filter.instance)) choose(consoles[0]?.id || "");
   favorite = status.favorite;
+  if (!status.archive.some((c) => c.instance === filter.instance && c.id === filter.camera)) filter.camera = "";
 
-  const list = h("div", { className: "list" });
-  const more = h("button", { hidden: true, onclick: act(() => load(true)) }, t("Load more"));
+  const list = h("div");
+  const pager = h("nav", { className: "pager", ariaLabel: t("Pages") });
+  const more = h("div"); // when it comes into view, the next rows are drawn
+  new IntersectionObserver(([e]) => e.isIntersecting && drawRows(), { rootMargin: "1000px" }).observe(more);
+  let drawn = 0;
   const summary = h("div", { className: "muted summary" });
-  const bar = h("div", { className: "selection", hidden: true });
+  const bar = h("div", { className: "selection chosen-bar", hidden: true });
   const line = timeline(() => load());
-  const refresh = async () => {
-    try { await line.refresh(); await load(); } catch (err) { toast(err.message, true); }
+  const refresh = async (page = 0) => {
+    try { await line.refresh(); await load(page); } catch (err) { toast(err.message, true); }
   };
 
   const option = (value, text, current) => h("option", { value, selected: value === current }, text);
@@ -211,75 +221,135 @@ export async function recordingsPage(main) {
     cameraSelect.replaceChildren(option("", t("All cameras"), filter.camera), ...usable.map((c) => option(c.id, c.name, filter.camera)));
   }
 
-  function drawBar() {
-    bar.hidden = !selected.size;
+  const everything = h("input", { type: "checkbox", onchange: () => {
+    for (const clip of clips) everything.checked ? selected.set(clip.id, clip) : selected.delete(clip.id);
+    drawSelection();
+  } });
+  const everythingName = h("span");
+  const tools = h("div", { className: "tools" }, h("label", {}, everything, everythingName),
+    h("div", { className: "row" }, h("span", { className: "muted" }, t("Per page")), segments(PER_PAGE.map((n) => [n, n ? String(n) : t("all")]), perPage, (n) => {
+      perPage = n;
+      localStorage.setItem("perPage", n);
+      load();
+    })));
+
+  /** Bring all checkboxes and the bar at the bottom in line with what is selected. */
+  function drawSelection() {
+    const here = clips.filter((c) => selected.has(c.id)).length;
+    everything.checked = here > 0 && here === clips.length;
+    everything.indeterminate = here > 0 && here < clips.length;
+    everything.disabled = !clips.length;
+    everythingName.textContent = perPage ? t("Select this page") : t("Select all");
+    list.querySelectorAll(".clip").forEach((el) => {
+      const on = selected.has(Number(el.dataset.id));
+      el.querySelector("input").checked = on;
+      el.classList.toggle("chosen", on);
+    });
+    drawBar();
+  }
+  drawBar = () => {
+    bar.hidden = !selected.size && !working;
+    if (working) return bar.replaceChildren(working.node);
     const bytes = [...selected.values()].reduce((sum, c) => sum + c.size, 0);
     bar.replaceChildren(
-      h("span", {}, `${recordings(selected.size)}, ${size(bytes)}`),
-      h("button", { className: "primary", onclick: () => {
-        if (selected.size > 1000) return toast(t("Up to 1,000 can be selected. Choose a period and use “Download all” instead."), true);
-        location.href = "api/zip?ids=" + [...selected.keys()].join(",");
-      } }, icon("download"), "ZIP"),
-      h("button", { onclick: () => {
-        selected.clear();
-        list.querySelectorAll("input").forEach((i) => (i.checked = false));
-        drawBar();
-      } }, t("Clear")));
+      h("span", { className: "grow" }, h("strong", {}, recordings(selected.size)), h("small", { className: "muted" }, size(bytes))),
+      h("button", { className: "primary", onclick: () => makeZip([...selected.keys()]) }, icon("download"), t("Download")),
+      h("button", { className: "danger", onclick: remove }, icon("trash"), t("Delete")),
+      h("button", { className: "round", title: t("Cancel selection"), ariaLabel: t("Cancel selection"),
+        onclick: () => { selected.clear(); drawSelection(); } }, icon("close")));
+  };
+  async function remove() {
+    const chosen = [...selected.values()];
+    const names = { recordings: recordings(chosen.length), size: size(chosen.reduce((sum, c) => sum + c.size, 0)) };
+    const hidden = chosen.filter((c) => !clips.some((other) => other.id === c.id)).length;
+    const text = [t("This frees {size} and cannot be undone.", names), hidden && t("{n} of them are not on this page.", { n: number(hidden) })];
+    if (await ask(t("Delete {recordings}?", names), text.filter(Boolean).join(" "), [["delete", t("Delete"), "danger solid"]]) !== "delete") return;
+    working = progress();
+    working.show(t("Deleting {recordings}…", names));
+    drawBar();
+    try {
+      await api("clips/delete", "POST", { ids: chosen.map((c) => c.id) });
+      selected.clear();
+      toast(t("{recordings} deleted.", names));
+    } catch (err) { toast(err.message, true); }
+    working = null;
+    // Someone may have gone to another page meanwhile. Some may be gone even after an error.
+    if (bar.isConnected) await recordingsPage(main, true); else drawBar();
   }
 
-  const row = (clip) => h("div", { className: "clip", id: "clip-" + clip.id, onclick: () => play(clips.indexOf(clip)) },
-    h("input", { type: "checkbox", checked: selected.has(clip.id), ariaLabel: t("Select {name}", { name: `${clip.camera_name} ${time(clip.start)}` }),
-      onclick: (e) => e.stopPropagation(),
-      onchange: (e) => { e.target.checked ? selected.set(clip.id, clip) : selected.delete(clip.id); drawBar(); } }),
-    h("button", { className: "play", title: t("Play") }, icon("play"), time(clip.start)),
-    h("span", { className: "name" }, clip.camera_name),
-    h("span", { className: "kinds" }, tags(clip)),
-    h("span", { className: "muted num" }, duration(clip.end - clip.start)),
-    h("span", { className: "muted num" }, size(clip.size)),
-    h("a", { className: "round", title: t("Download"), ariaLabel: t("Download"), href: `api/clips/${clip.id}/video?download=1`,
-      onclick: (e) => e.stopPropagation() }, icon("download")));
+  const row = (clip) => {
+    const el = h("div", { className: selected.has(clip.id) ? "clip chosen" : "clip", id: "clip-" + clip.id, onclick: () => play(clips.indexOf(clip)) },
+      h("input", { type: "checkbox", checked: selected.has(clip.id), ariaLabel: t("Select {name}", { name: `${clip.camera_name} ${time(clip.start)}` }),
+        onclick: (e) => e.stopPropagation(),
+        onchange: (e) => { e.target.checked ? selected.set(clip.id, clip) : selected.delete(clip.id); drawSelection(); } }),
+      h("button", { className: "play", title: t("Play") }, icon("play"), time(clip.start)),
+      h("span", { className: "name" }, clip.camera_name),
+      h("span", { className: "kinds" }, tags(clip)),
+      h("span", { className: "muted num" }, duration(clip.end - clip.start)),
+      h("span", { className: "muted num" }, size(clip.size)),
+      h("a", { className: "round", title: t("Download"), ariaLabel: t("Download"), href: `api/clips/${clip.id}/video?download=1`,
+        onclick: (e) => e.stopPropagation() }, icon("download")));
+    el.dataset.id = clip.id;
+    return el;
+  };
 
-  async function load(append = false) {
-    const mine = ++generation;
-    const q = query(line.period());
-    q.set("offset", append ? clips.length : 0);
-    let page;
-    try { page = await api("clips?" + q); } catch (err) { return toast(err.message, true); }
-    if (mine !== generation) return; // a newer filter was chosen meanwhile
-    // A recording saved in the meantime shifts the pages, so skip what is already shown.
-    const known = new Set(append ? clips.map((c) => c.id) : []);
-    const fresh = page.clips.filter((c) => !known.has(c.id));
-    if (!append) { clips = []; list.replaceChildren(); }
-    let last = clips.length ? day(clips[clips.length - 1].start) : "";
+  function drawRows() {
     const nodes = [];
-    for (const clip of fresh) {
-      if (day(clip.start) !== last) nodes.push(h("div", { className: "day" }, (last = day(clip.start))));
-      clips.push(clip);
+    for (const clip of clips.slice(drawn, drawn + BATCH)) {
+      const before = clips[drawn - 1];
+      if (!before || day(clip.start) !== day(before.start)) nodes.push(h("div", { className: "day" }, day(clip.start)));
       nodes.push(row(clip));
+      drawn++;
     }
     list.append(...nodes);
-    total = page;
+  }
+
+  function drawPager(count) {
+    const last = perPage ? Math.ceil(count / perPage) - 1 : 0;
+    const go = (n) => async () => { await load(n); tools.scrollIntoView(); };
+    const arrow = (n, name, symbol) => h("button", { className: "round", title: name, ariaLabel: name, disabled: n < 0 || n > last, onclick: go(n) }, icon(symbol));
+    // The first, the last and those around the current one.
+    const shown = [...new Set([0, pageNumber - 1, pageNumber, pageNumber + 1, last])].filter((n) => n >= 0 && n <= last);
+    pager.hidden = last < 1;
+    pager.replaceChildren(arrow(pageNumber - 1, t("Newer"), "left"), ...shown.flatMap((n, i) => [
+      i && n - shown[i - 1] > 1 ? h("span", { className: "muted" }, "…") : "",
+      h("button", { className: n === pageNumber ? "on" : "", ariaLabel: t("Page {n}", { n: n + 1 }), ariaCurrent: n === pageNumber ? "page" : null,
+        onclick: go(n) }, number(n + 1))]), arrow(pageNumber + 1, t("Older"), "right"));
+  }
+
+  async function load(wanted = 0) {
+    const mine = ++generation;
+    const q = query(line.period());
+    q.set("limit", perPage);
+    q.set("offset", wanted * perPage);
+    let found;
+    try { found = await api("clips?" + q); } catch (err) { return toast(err.message, true); }
+    if (mine !== generation) return; // a newer filter was chosen meanwhile
+    if (!found.clips.length && wanted) return load(Math.max(0, Math.ceil(found.count / perPage) - 1)); // the last page was deleted
+    clips = found.clips;
+    pageNumber = wanted;
+    drawn = 0;
+    list.replaceChildren();
+    drawRows();
     if (!clips.length) {
       list.append(h("div", { className: "empty" }, icon("continuous"), h("p", {}, archived.includes(filter.instance)
         ? t("No recordings in this period.") : t("No recordings yet. They appear here as soon as the first event has been backed up."))));
     }
-    more.hidden = !page.clips.length || clips.length >= total.count;
-    summary.replaceChildren(h("span", {}, `${recordings(total.count)}, ${size(total.size)}`),
-      total.count ? h("a", { href: "api/zip?" + query(line.period()), onclick: (e) => {
-        if (!confirm(t("Download {recordings} ({size}) as one ZIP file?", { recordings: recordings(total.count), size: size(total.size) }))) e.preventDefault();
-      } }, t("Download all")) : "");
+    drawPager(found.count);
+    drawSelection();
+    summary.textContent = `${recordings(found.count)}, ${size(found.size)}`;
   }
 
   main.replaceChildren(
-    consolePicker(consoles, status, () => { drawBar(); fillCameras(); refresh(); }),
+    consolePicker(consoles, status, () => { drawSelection(); fillCameras(); refresh(); }),
     line.node,
     h("div", { className: "row filters" }, cameraSelect, kindSelect, summary),
-    list, h("div", { className: "actions" }, more), bar);
+    h("div", { className: "list" }, tools, list), more, pager, bar);
   fillCameras();
-  drawBar();
+  drawSelection();
   reload = refresh;
   saved = savedBy(status);
-  await refresh();
+  await refresh(pageNumber);
 }
 
 const savedBy = (status) => status.instances.find((i) => i.id === filter.instance)?.clips.done?.count || 0;
@@ -287,10 +357,35 @@ const savedBy = (status) => status.instances.find((i) => i.id === filter.instanc
 /** Called regularly. Shows new recordings, but never while someone is reading, choosing or watching. */
 export function recordingsTick(status) {
   recount(status);
-  if (savedBy(status) === saved || scrollY > 100 || player.open || selected.size || range || view.end) return;
+  if (savedBy(status) === saved || scrollY > 100 || document.querySelector("dialog[open]") || selected.size || working || pageNumber || range || view.end) return;
   if (document.activeElement?.matches("input, select")) return;
   saved = savedBy(status);
   reload();
+}
+
+/** The browser saves the file while the server still puts it together, so the server knows how far it is. */
+async function makeZip(ids) {
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  working = progress();
+  working.show(t("Creating ZIP file…"));
+  drawBar();
+  try {
+    const { id } = await api("zip", "POST", { ids });
+    h("a", { href: "api/zip/" + id, download: "" }).click();
+    // Browsers may ask first, and some then start again, so do not give up at once.
+    for (let idle = 0; ;) {
+      await wait(400);
+      const { state, done, total } = await api(`zip/${id}/progress`);
+      if (state === "done") break;
+      idle = state === "running" ? 0 : idle + 1;
+      if (idle > (state === "failed" ? 8 : 150)) throw new Error(t("The download was cancelled."));
+      if (state === "running" && total) working.show(t("Creating ZIP file…"), t("{done} of {total}", { done: size(done), total: size(total) }), Math.min(done / total, 0.99));
+    }
+    working.show(t("ZIP file is ready"), "", 1);
+    await wait(1600);
+  } catch (err) { toast(err.message, true); }
+  working = null; // the selection stays, to delete what was just downloaded
+  drawBar();
 }
 
 // --- player ---
