@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import unicodedata
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ EVENT_KINDS = [
     "motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring", "continuous",
 ]  # fmt: skip
 DEFAULT_KINDS = [k for k in EVENT_KINDS if k != "continuous"]
+LANGUAGES = ["en", "de"]
 
 
 class ConfigError(ValueError):
@@ -61,12 +63,22 @@ class Instance:
     fingerprint: str = ""  # SHA-256 of the console's certificate
     cameras: Cameras = field(default_factory=Cameras)
     events: list[str] = field(default_factory=lambda: list(DEFAULT_KINDS))
+    camera_events: dict[str, list[str]] = field(default_factory=dict)  # camera id -> replaces `events`
     backfill_days: float = 7
     retention_days: float = 30  # 0 keeps everything
     poll_seconds: int = 120
     pause_seconds: float = 2
-    max_mbit: float = 0  # 0 is unlimited
+    parallel_downloads: int = 2
+    max_mbit: float = 100  # for all downloads of this console together, 0 is unlimited
     alerts: Alerts = field(default_factory=Alerts)
+
+    def events_of(self, camera_id: str) -> list[str]:
+        return self.camera_events.get(camera_id, self.events)
+
+    @property
+    def connection(self) -> tuple:
+        """Everything that decides whether we get through to the console."""
+        return self.host, self.port, self.username, self.password, self.tls, self.fingerprint
 
 
 @dataclass
@@ -74,16 +86,23 @@ class Config:
     host: str = "0.0.0.0"  # noqa: S104 - it is a server
     port: int = 8080
     storage: str = ""
+    language: str = "en"  # of e-mails; the web interface follows the browser
     smtp: Smtp = field(default_factory=Smtp)
     instances: list[Instance] = field(default_factory=list)
 
     @property
     def needs_setup(self) -> bool:
-        return not (self.storage and self.instances)
+        return not self.storage
+
+
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
 
 def slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    """Name of a folder, readable on every file system."""
+    plain = unicodedata.normalize("NFC", text).lower().translate(UMLAUTS)
+    plain = unicodedata.normalize("NFKD", plain).encode("ascii", "ignore").decode()  # é becomes e
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")
 
 
 def _build(cls: type, data: Any, where: str) -> Any:
@@ -111,6 +130,10 @@ def _build(cls: type, data: Any, where: str) -> Any:
             if not isinstance(value, list):
                 raise ConfigError(f"{path}: expected a list")
             value = [str(v).strip() for v in value if str(v).strip()]
+        elif isinstance(default, dict):
+            if not isinstance(value, dict) or not all(isinstance(v, list) for v in value.values()):
+                raise ConfigError(f"{path}: expected a list for each camera")
+            value = {str(k): [str(v) for v in kinds] for k, kinds in value.items()}
         elif isinstance(default, bool):
             if not isinstance(value, bool):
                 raise ConfigError(f"{path}: expected true or false")
@@ -128,6 +151,8 @@ def parse(data: Any) -> Config:
     cfg = _build(Config, data, "config")
     if cfg.storage and not Path(cfg.storage).is_absolute():
         raise ConfigError("storage: must be an absolute path")
+    if cfg.language not in LANGUAGES:
+        raise ConfigError("language: must be en or de")
     if cfg.smtp.security not in ("starttls", "tls", "none"):
         raise ConfigError("smtp.security: must be starttls, tls or none")
     seen: set[str] = set()
@@ -151,12 +176,13 @@ def parse(data: Any) -> Config:
             raise ConfigError(f"{label}: fingerprint must be a SHA-256 hash")
         if inst.cameras.mode not in ("exclude", "include"):
             raise ConfigError(f"{label}: cameras.mode must be exclude or include")
-        if bad := set(inst.events) - set(EVENT_KINDS):
+        if bad := set(inst.events).union(*inst.camera_events.values()) - set(EVENT_KINDS):
             raise ConfigError(f"{label}: unknown events {', '.join(sorted(bad))}")
         if any("@" not in a or re.search(r"[\s,<>]", a) for a in inst.alerts.to):
             raise ConfigError(f"{label}: alerts.to contains an invalid e-mail address")
         # Protects the console from a typo such as poll_seconds: 0.
         inst.poll_seconds = max(15, int(inst.poll_seconds))
+        inst.parallel_downloads = min(16, max(1, int(inst.parallel_downloads)))
     return cfg
 
 

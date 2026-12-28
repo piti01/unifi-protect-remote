@@ -43,6 +43,8 @@ def test_broken_file_is_reported_and_kept(tmp_path):
         ({"host": ""}, "host must be"),
         ({"password": ""}, "password"),
         ({"events": ["montion"]}, "unknown events montion"),
+        ({"camera_events": {"cam1": ["montion"]}}, "unknown events montion"),
+        ({"camera_events": {"cam1": "motion"}}, "expected a list for each camera"),
         ({"cameras": {"mode": "all"}}, "cameras.mode"),
         ({"retention_days": -1}, "0 or more"),
         ({"retention_days": "30"}, "expected a number"),
@@ -63,6 +65,13 @@ def test_names_must_be_unique():
         config.parse({"instances": [INSTANCE, INSTANCE]})
 
 
+def test_folder_names_stay_readable():
+    assert config.slug("Büro Süd / Straße") == "buero-sued-strasse"
+    assert config.slug("Bu\u0308ro") == "buero"  # as macOS writes it
+    assert config.slug("Café 1") == "cafe-1"
+    assert config.slug("b-ro") == "b-ro"  # ids that were saved before stay as they are
+
+
 def test_camera_selection():
     assert Cameras("exclude", ["a"]).wants("new")
     assert not Cameras("exclude", ["a"]).wants("a")
@@ -73,5 +82,6 @@ def test_camera_selection():
 def test_example_file_is_valid():
     cfg = config.load(Path(__file__).parent.parent / "config.example.yaml")
     default = config.Instance()
-    for name in ("cameras", "events", "backfill_days", "retention_days", "poll_seconds", "pause_seconds", "max_mbit"):
+    for name in ("cameras", "events", "backfill_days", "retention_days", "poll_seconds", "pause_seconds", "max_mbit",
+                 "parallel_downloads", "camera_events"):  # fmt: skip
         assert getattr(cfg.instances[0], name) == getattr(default, name), name

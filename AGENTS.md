@@ -24,15 +24,18 @@ To make a release, use the `release` skill in `.claude/skills/release`. Never se
 | `backup.py` | One worker per console: find events, download them |
 | `alerts.py` | Detect problems, send mail |
 | `service.py` | Starts and restarts workers, housekeeping |
-| `web.py`, `auth.py`, `static/` | JSON API, the hook for a future login, interface |
+| `web.py`, `auth.py` | JSON API, the hook for a future login |
+| `i18n.py`, `static/de.json` | Translations for server and browser |
+| `static/*.js` | Interface: `ui.js` helpers, `app.js` navigation and status, `recordings.js`, `settings.js` |
 
 An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the event list and queues clips in SQLite,
-`_download_loop` fetches them newest first.
+`_download_loop`, running `parallel_downloads` times, fetches them newest first.
 
 ## Rules that must survive every change
 
-1. **Protect the console.** Consoles often run at their limit. One download at a time, a pause in between, growing
-   delays after errors, and no request while our own storage is unavailable.
+1. **Protect the console.** Consoles often run at their limit. Never more than `parallel_downloads` at
+   once, one shared bandwidth limit, a pause in between, growing delays after errors with a single download trying again,
+   and no request while our own storage is unavailable.
 2. **Never lose footage silently.** Live updates are hints only; `sync()` must find everything without them. `synced`
    moves forward only after a complete check. Unknown detection types are kept.
 3. **A file with its final name is complete.** Write to `.part`, check, fsync, rename.
@@ -42,14 +45,16 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
 6. **File names are a public format.** The index is rebuilt from them, so `clip_path()` and `NAME` must agree, and old
    names must stay readable.
 7. **Passwords never leave through the API**, nor go to an address other than the one they were entered for.
-8. **In `static/app.js`, build nodes with `h()`.** No `innerHTML`: camera names come from outside.
+8. **In `static/`, build nodes with `h()`.** No `innerHTML`: camera names come from outside.
 9. **No blocking calls in the event loop** for storage, which may be a hanging network share. Use `asyncio.to_thread`.
    The SQLite index is on a local disk and is the exception.
 
 ## Style
 
 - Keep it small. Prefer the standard library, and delete code rather than adding options.
-- Comments explain why, not what. Documentation and interface text are in plain English.
+- Comments explain why, not what. Documentation and code are in plain English.
+- Every text a user can see is translated: English is the key, `t()` in the browser, plain English in Python, and an
+  entry in `static/de.json`. `tests/test_i18n.py` finds what is missing.
 - Every fixed bug gets a test. Tests talk to `FakeProtect` instead of mocking the client. Extend it when a real console
   behaves differently.
 - The private API is undocumented. When unsure, look at [uiprotect](https://github.com/uilibs/uiprotect), and say what

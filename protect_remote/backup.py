@@ -1,4 +1,4 @@
-"""One worker per console: find finished events, download them one at a time, stay gentle."""
+"""One worker per console: find finished events, download a few at a time, stay gentle."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+from functools import partial
 from pathlib import Path
 
 from .config import Instance
@@ -35,10 +36,10 @@ def kinds_of(event: dict) -> list[str]:
     return sorted(found - {""}) or ["smart"]
 
 
-def wants(inst: Instance, kinds: list[str]) -> bool:
+def wants(events: list[str], kinds: list[str]) -> bool:
     """Detections of a type this version does not know are kept, never dropped silently."""
     known = {"motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring"}
-    return bool(set(kinds) & set(inst.events)) or (bool(inst.events) and not set(kinds) & known)
+    return bool(set(kinds) & set(events)) or (bool(events) and not set(kinds) & known)
 
 
 class Worker:
@@ -48,24 +49,44 @@ class Worker:
         self.online = False
         self.error = ""  # why the console is not reachable
         self.storage_error = ""
-        self.current = ""  # what is being downloaded
+        self.current: dict[int, dict] = {}  # clips being downloaded, by id
         self._check = asyncio.Event()  # the console reported a finished event
         self._queue = asyncio.Event()  # there may be something to download
+        self._retry = asyncio.Event()  # someone pressed "reconnect"
+        self._searching = False  # logged in, first look at the event list still running
+        self._trouble = 0  # failed downloads in a row
+        self._hold = 0.0  # no download before this time
         self._full_check = 0.0
         self._cameras_at = 0.0
 
     def key(self, name: str) -> str:
         return f"{self.inst.id}:{name}"
 
+    @property
+    def state(self) -> str:
+        if self.online:
+            return "connected"
+        if self.error:
+            return "disconnected"
+        return "searching" if self._searching else "connecting"
+
     def wake(self) -> None:
         self._queue.set()
+
+    def reconnect(self) -> None:
+        """Try again now instead of waiting for the next automatic attempt."""
+        if self.error:
+            self.error = ""
+            self._retry.set()
 
     async def run(self) -> None:
         self.client = ProtectClient(self.inst)
         try:
             async with asyncio.TaskGroup() as group:
-                for loop in (self._sync_loop, self._listen_loop, self._download_loop):
+                for loop in (self._sync_loop, self._listen_loop):
                     group.create_task(self._forever(loop))
+                for slot in range(self.inst.parallel_downloads):
+                    group.create_task(self._forever(partial(self._download_loop, slot)))
         finally:
             await self.client.close()
 
@@ -88,22 +109,19 @@ class Worker:
             except ProtectError as err:
                 if str(err) != self.error:
                     log.warning("[%s] %s", self.inst.id, err)
-                self.online, self.error = False, str(err)
+                self.online, self.error, self._searching = False, str(err), False
+                self._retry.clear()
                 failures += 1
                 # Consoles lock accounts after a few wrong passwords, so go slow there.
                 slow = isinstance(err, AuthError | CertificateChanged)
-                await asyncio.sleep(300 if slow else min(300, 10 * 2 ** min(failures, 5)))
+                await _wait(self._retry, 300 if slow else min(300, 10 * 2 ** min(failures, 5)))
                 continue
             if not self.online:
                 log.info("[%s] connected", self.inst.id)
             self.online, self.error, failures = True, "", 0
             self._queue.set()
-            try:
-                async with asyncio.timeout(self.inst.poll_seconds):
-                    await self._check.wait()
+            if await _wait(self._check, self.inst.poll_seconds):
                 await asyncio.sleep(SETTLE)  # several events often end together: ask once
-            except TimeoutError:
-                pass
             self._check.clear()
 
     async def sync(self) -> int:
@@ -113,10 +131,15 @@ class Worker:
             store.set_cameras(inst.id, await self.client.cameras())
             self._cameras_at = now
         cameras = store.cameras(inst.id)
+        self._searching = True
+        wanted = {c: set(inst.events_of(c)) for c, cam in cameras.items()
+                  if inst.cameras.wants(c) and cam["mode"] != "never"}  # fmt: skip
 
         days = min(inst.backfill_days, inst.retention_days or inst.backfill_days)
         oldest = now - days * DAY
         selection = json.dumps([inst.cameras.mode, sorted(inst.cameras.ids), sorted(inst.events), days])
+        if inst.camera_events:
+            selection += json.dumps(inst.camera_events, sort_keys=True)
         if store.get(self.key("selection")) != selection:
             store.drop_pending(inst.id)
             store.unset(self.key("synced"))
@@ -125,7 +148,7 @@ class Worker:
         begin = max(oldest, synced - (DAY if full else OVERLAP))
 
         rows, running = [], now
-        if set(inst.events) - {"continuous"}:
+        if set().union(*wanted.values()) - {"continuous"}:
             async for event in self.client.events(begin, now):
                 camera = cameras.get(event.get("camera") or "")
                 if not camera or not event.get("start"):
@@ -135,17 +158,16 @@ class Worker:
                     running = min(running, start)
                     continue
                 kinds = kinds_of(event)
-                if inst.cameras.wants(camera["id"]) and camera["mode"] != "never" and wants(inst, kinds):
+                if wants(wanted.get(camera["id"], ()), kinds):
                     rows.append(self._row(event["id"], camera, kinds, start, max(end, start + MIN_CLIP)))
         else:
             await self.client.cameras()  # nothing to ask for, but notice when the console is gone
-        if "continuous" in inst.events:
-            for camera in cameras.values():
-                if camera["mode"] == "always" and inst.cameras.wants(camera["id"]):
-                    first = int(begin // CONTINUOUS) * CONTINUOUS
-                    for start in range(first, int(now) - CONTINUOUS, CONTINUOUS):
-                        name = f"c{start}-{camera['id']}"
-                        rows.append(self._row(name, camera, ["continuous"], start, start + CONTINUOUS))
+        for key, events in wanted.items():
+            if "continuous" in events and cameras[key]["mode"] == "always":
+                first = int(begin // CONTINUOUS) * CONTINUOUS
+                for start in range(first, int(now) - CONTINUOUS, CONTINUOUS):
+                    name = f"c{start}-{key}"
+                    rows.append(self._row(name, cameras[key], ["continuous"], start, start + CONTINUOUS))
 
         added = store.add(rows)
         store.set(self.key("selection"), selection)
@@ -181,24 +203,25 @@ class Worker:
 
     # --- downloading ---
 
-    async def _download_loop(self) -> None:
-        trouble = 0
+    async def _download_loop(self, slot: int) -> None:
+        """One of several in parallel. While things go wrong only the first one tries, the others wait."""
         while True:
-            clip = self.store.next_pending(self.inst.id) if self.online else None
+            held = self._hold - time.monotonic()
+            if held > 0 or (self._trouble and slot):
+                await asyncio.sleep(max(1, held))
+                continue
+            clip = self.store.next_pending(self.inst.id, self.current) if self.online else None
             if clip is None:
                 self._queue.clear()
-                try:
-                    async with asyncio.timeout(10):
-                        await self._queue.wait()
-                except TimeoutError:
-                    pass
+                await _wait(self._queue, 10)
                 continue
+            self.current[clip["id"]] = {"camera": clip["camera_name"], "kinds": clip["kinds"]}
             try:
                 await self.download(clip)
-                trouble, self.storage_error = 0, ""
+                self._trouble, self.storage_error = 0, ""
             except (StorageError, OSError) as err:
                 # Our side is broken. Do not touch the console again until a write can succeed.
-                trouble += 1
+                self._back_off()
                 if str(err) != self.storage_error:
                     log.error("[%s] storage: %s", self.inst.id, err)
                 self.storage_error = str(err) if isinstance(err, OSError) else ""  # the service checks the rest
@@ -207,18 +230,22 @@ class Worker:
                 self.online = False
                 self._check.set()
             except ProtectError as err:
-                trouble += 1
+                self._back_off()
                 log.warning("[%s] clip %s: %s", self.inst.id, clip["event"], err)
                 self.store.failed(clip, str(err), MAX_ATTEMPTS)
             finally:
-                self.current = ""
-            # The pause keeps the console responsive, and grows while things go wrong.
-            await asyncio.sleep(self.inst.pause_seconds + (min(600, 5 * 2 ** min(trouble, 8)) if trouble else 0))
+                del self.current[clip["id"]]
+            await asyncio.sleep(self.inst.pause_seconds)  # keeps the console responsive
+
+    def _back_off(self) -> None:
+        """Wait longer after every failure. Downloads that fail together count once."""
+        if time.monotonic() >= self._hold:
+            self._trouble += 1
+            self._hold = time.monotonic() + min(600, 5 * 2 ** min(self._trouble, 8))
 
     async def download(self, clip) -> None:
         await asyncio.to_thread(self.store.check_storage)
         path = self.store.clip_path(clip)
-        self.current = f"{clip['camera_name']}, {clip['kinds']}"
         final: Path = self.store.root / path
         part = final.with_suffix(".part")
         await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
@@ -226,10 +253,19 @@ class Worker:
             size = await self.client.download(clip["camera"], clip["start"], clip["end"], part)
             await asyncio.to_thread(_commit, part, final)
         except BaseException:
-            part.unlink(missing_ok=True)
+            await asyncio.to_thread(part.unlink, missing_ok=True)
             raise
         self.store.done(clip["id"], path, size)
         log.info("[%s] saved %s (%.1f MB)", self.inst.id, path, size / 1e6)
+
+
+async def _wait(event: asyncio.Event, seconds: float) -> bool:
+    """Whether the event was set in time."""
+    try:
+        async with asyncio.timeout(seconds):
+            return await event.wait()
+    except TimeoutError:
+        return False
 
 
 def _commit(part: Path, final: Path) -> None:

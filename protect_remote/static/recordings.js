@@ -1,0 +1,300 @@
+// The recordings page: one console at a time, a timeline to pick a period, the list and the player.
+import { $, act, api, day, duration, format, h, icon, kindName, recordings, segments, size, t, time, toast } from "./ui.js";
+
+const DAY = 86400;
+const STEPS = [900, 3600, 3 * 3600, 6 * 3600, 12 * 3600, DAY, 2 * DAY, 7 * DAY, 28 * DAY]; // seconds per cell
+const MAX_CELLS = 170;
+
+const filter = { instance: "", camera: "", kind: "" };
+const view = { days: 7, end: 0 }; // visible part of the timeline: whole days, 0 days is everything, end 0 is today
+let range = null; // period chosen on the timeline, or null for the whole visible part
+const selected = new Map(); // id -> clip
+let clips = [];
+let total = { count: 0, size: 0 };
+let generation = 0;
+let reload = () => {};
+let saved = 0; // recordings of this console when the page was last loaded
+
+const midnight = (s, days = 0) => { const d = new Date(s * 1000); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime() / 1000; };
+const now = () => Date.now() / 1000;
+const query = (period) => {
+  const values = { ...filter, since: period?.from, until: period?.to };
+  return new URLSearchParams(Object.entries(values).filter(([, v]) => v));
+};
+
+/** Cells coloured by the number of recordings. Drag over them to choose a period, or enter it below. */
+function timeline(onchange) {
+  let span = { first: 0, last: 0 };
+  let win = { from: 0, to: 1 };
+  let counts = [];
+  const strip = h("div", { className: "strip" });
+  const mark = h("div", { className: "mark", hidden: true }, h("i"), h("i"));
+  const tip = h("div", { className: "tip", hidden: true });
+  const axis = h("div", { className: "axis" });
+  const title = h("strong", { className: "grow" });
+  const back = h("button", { className: "round", title: t("Earlier"), ariaLabel: t("Earlier"), onclick: () => move(-1) }, icon("left"));
+  const forth = h("button", { className: "round", title: t("Later"), ariaLabel: t("Later"), onclick: () => move(1) }, icon("right"));
+  const from = h("input", { type: "datetime-local", onchange: () => typed() });
+  const to = h("input", { type: "datetime-local", onchange: () => typed() });
+  const reset = h("button", { onclick: () => { range = null; draw(); onchange(); } }, icon("close"), t("Clear period"));
+
+  const hint = h("span", { className: "muted hint" }, t("Drag over the timeline to choose a period."));
+
+  const local = (s) => { const d = new Date(s * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  const period = () => range || win;
+  function typed() {
+    const chosen = { from: new Date(from.value).getTime() / 1000, to: new Date(to.value).getTime() / 1000 };
+    if (!(chosen.from < chosen.to)) return toast(t("The end must be after the start."), true);
+    range = chosen;
+    if (range.from < win.from || range.to > win.to) focus(Math.ceil((midnight(range.to, 1) - midnight(range.from)) / DAY));
+    refresh().then(onchange);
+  }
+  /** Show at least `days` days around the chosen period. */
+  function focus(days) {
+    view.days = [1, 7, 30].find((d) => d >= days) || 0;
+    view.end = Math.min(midnight(now()), midnight((range.from + range.to) / 2, Math.floor(view.days / 2)));
+    if (midnight(view.end, 1) < range.to) view.end = midnight(range.to - 1);
+  }
+  function move(direction) {
+    view.end = midnight(win.to - 1, direction * view.days);
+    if (view.end >= midnight(now())) view.end = 0;
+    range = null;
+    refresh().then(onchange);
+  }
+
+  async function refresh() {
+    span = await api("timeline?" + query());
+    const today = midnight(now());
+    // When the console went quiet long ago, start with its last recordings instead of an empty week.
+    if (!view.end && !range && view.days && span.last && span.last < midnight(today, 1 - view.days)) view.end = midnight(span.last);
+    const end = view.days ? view.end || today : today;
+    win = { from: view.days ? midnight(end, 1 - view.days) : midnight(span.first || today), to: midnight(end, 1) };
+    const step = STEPS.find((s) => (win.to - win.from) / s <= MAX_CELLS) || STEPS.at(-1);
+    const cells = Math.round((win.to - win.from) / step);
+    const q = query(win);
+    q.set("buckets", cells);
+    counts = (await api("timeline?" + q)).counts;
+    draw();
+  }
+
+  function draw() {
+    const most = Math.max(...counts, 1);
+    // The square root keeps quiet hours visible next to busy ones.
+    strip.replaceChildren(...counts.map((n) => h("span", n ? { style: `--level: ${20 + 80 * Math.sqrt(n / most)}%` } : { className: "none" })));
+    const days = Math.round((win.to - win.from) / DAY);
+    const ticks = days === 1 ? [0, 6, 12, 18].map((hour) => [win.from + hour * 3600, { hour: "2-digit", minute: "2-digit" }])
+      : Array.from({ length: Math.ceil(days / Math.ceil(days / 7)) }, (_, i) => [midnight(win.from, i * Math.ceil(days / 7)),
+        days > 7 ? { day: "numeric", month: "short" } : { weekday: "short", day: "numeric" }]);
+    axis.replaceChildren(...ticks.map(([s, options]) => h("span", { style: `left: ${place(s)}%` }, format(s, options))));
+    const short = { day: "numeric", month: "short", year: "numeric" };
+    title.textContent = days === 1 ? day(win.from) : `${format(win.from, short)} – ${format(win.to - 1, short)}`;
+    back.disabled = !view.days || !span.first || win.from <= span.first;
+    forth.disabled = !view.days || win.to > now();
+    buttons.replaceWith((buttons = spans()));
+    drawMark();
+  }
+  function drawMark() {
+    mark.hidden = reset.hidden = !range;
+    hint.hidden = !!range;
+    if (range) {
+      const left = Math.max(0, place(range.from));
+      Object.assign(mark.style, { left: left + "%", width: Math.min(100, place(range.to)) - left + "%" });
+    }
+    from.value = local(period().from);
+    to.value = local(period().to);
+  }
+  const place = (s) => ((s - win.from) / (win.to - win.from)) * 100;
+  const spans = () => segments([[1, t("Day")], [7, t("Week")], [30, t("Month")], [0, t("All")]], view.days, (days) => {
+    view.days = days;
+    if (range) focus(Math.max(days, Math.ceil((range.to - range.from) / DAY)));
+    if (!days) view.days = 0;
+    refresh().then(onchange);
+  });
+  let buttons = spans();
+
+  // Dragging works in whole cells. Near an edge of the chosen period it moves that edge.
+  const board = h("div", { className: "board" }, strip, mark, tip);
+  const cellAt = (e) => { const r = strip.getBoundingClientRect(); return Math.max(0, Math.min(counts.length - 1, Math.floor(((e.clientX - r.left) / r.width) * counts.length))); };
+  const cellStart = (i) => win.from + (i * (win.to - win.from)) / counts.length;
+  let fixed = null; // the cell where dragging began
+  function choose(cell) {
+    range = { from: cellStart(Math.min(fixed, cell)), to: cellStart(Math.max(fixed, cell) + 1) };
+    drawMark();
+  }
+  board.addEventListener("pointerdown", (e) => {
+    if (e.button || !counts.length) return;
+    board.setPointerCapture(e.pointerId);
+    const width = strip.getBoundingClientRect().width;
+    const near = (s) => range && Math.abs(e.clientX - strip.getBoundingClientRect().left - (place(s) / 100) * width) < 9;
+    const index = (s) => Math.round((place(s) / 100) * counts.length);
+    fixed = near(range?.to) ? index(range.from) : near(range?.from) ? index(range.to) - 1 : cellAt(e);
+    choose(cellAt(e));
+  });
+  board.addEventListener("pointermove", (e) => {
+    const cell = cellAt(e);
+    if (fixed !== null) choose(cell);
+    if (!counts.length) return;
+    const start = cellStart(cell), end = cellStart(cell + 1);
+    const long = { weekday: "short", day: "numeric", month: "short" }, clock = { hour: "2-digit", minute: "2-digit" };
+    const text = end - start < DAY ? `${format(start, long)}, ${format(start, clock)} – ${format(end, clock)}`
+      : end - start === DAY ? format(start, long) : `${format(start, long)} – ${format(end - 1, long)}`;
+    tip.replaceChildren(h("strong", {}, recordings(counts[cell])), h("span", {}, text));
+    tip.style.left = Math.max(12, Math.min(88, ((cell + 0.5) / counts.length) * 100)) + "%";
+    tip.hidden = false;
+  });
+  board.addEventListener("pointerleave", () => (tip.hidden = true));
+  board.addEventListener("pointerup", () => { if (fixed !== null) { fixed = null; onchange(); } });
+  board.addEventListener("pointercancel", () => { fixed = null; range = null; drawMark(); });
+
+  const node = h("section", { className: "card timeline" },
+    h("div", { className: "row" }, back, forth, title, buttons),
+    board, axis,
+    h("div", { className: "row period" }, h("label", {}, t("From"), from), h("label", {}, t("To"), to), reset, hint));
+  return { node, refresh, period };
+}
+
+export async function recordingsPage(main) {
+  const status = await api("status");
+  const names = Object.fromEntries(status.instances.map((i) => [i.id, i.name]));
+  const archived = [...new Set(status.archive.map((c) => c.instance))];
+  const consoles = [...Object.keys(names), ...archived.filter((id) => !names[id])];
+  if (!consoles.includes(filter.instance)) Object.assign(filter, { instance: consoles[0] || "", camera: "" });
+
+  const list = h("div", { className: "list" });
+  const more = h("button", { hidden: true, onclick: act(() => load(true)) }, t("Load more"));
+  const summary = h("div", { className: "muted summary" });
+  const bar = h("div", { className: "selection", hidden: true });
+  const line = timeline(() => load());
+  const refresh = async () => {
+    try { await line.refresh(); await load(); } catch (err) { toast(err.message, true); }
+  };
+
+  const option = (value, text, current) => h("option", { value, selected: value === current }, text);
+  const cameraSelect = h("select", { ariaLabel: t("Camera"), onchange: (e) => { filter.camera = e.target.value; refresh(); } });
+  const kindSelect = h("select", { ariaLabel: t("Event"), onchange: (e) => { filter.kind = e.target.value; refresh(); } },
+    option("", t("All events"), filter.kind), ...status.kinds.map((k) => option(k, kindName(k), filter.kind)));
+  function fillCameras() {
+    const usable = status.archive.filter((c) => c.instance === filter.instance);
+    cameraSelect.replaceChildren(option("", t("All cameras"), filter.camera), ...usable.map((c) => option(c.id, c.name, filter.camera)));
+  }
+
+  function drawBar() {
+    bar.hidden = !selected.size;
+    const bytes = [...selected.values()].reduce((sum, c) => sum + c.size, 0);
+    bar.replaceChildren(
+      h("span", {}, `${recordings(selected.size)}, ${size(bytes)}`),
+      h("button", { className: "primary", onclick: () => {
+        if (selected.size > 1000) return toast(t("Up to 1,000 can be selected. Choose a period and use “Download all” instead."), true);
+        location.href = "api/zip?ids=" + [...selected.keys()].join(",");
+      } }, icon("download"), "ZIP"),
+      h("button", { onclick: () => {
+        selected.clear();
+        list.querySelectorAll("input").forEach((i) => (i.checked = false));
+        drawBar();
+      } }, t("Clear")));
+  }
+
+  const row = (clip) => h("div", { className: "clip", id: "clip-" + clip.id, onclick: () => play(clips.indexOf(clip)) },
+    h("input", { type: "checkbox", checked: selected.has(clip.id), ariaLabel: t("Select {name}", { name: `${clip.camera_name} ${time(clip.start)}` }),
+      onclick: (e) => e.stopPropagation(),
+      onchange: (e) => { e.target.checked ? selected.set(clip.id, clip) : selected.delete(clip.id); drawBar(); } }),
+    h("button", { className: "play", title: t("Play") }, icon("play"), time(clip.start)),
+    h("span", { className: "name" }, clip.camera_name),
+    h("span", { className: "kinds" }, clip.kinds.split(",").map((k) => h("span", { className: "tag", title: kindName(k) }, icon(k), h("span", {}, kindName(k))))),
+    h("span", { className: "muted num" }, duration(clip.end - clip.start)),
+    h("span", { className: "muted num" }, size(clip.size)),
+    h("a", { className: "round", title: t("Download"), ariaLabel: t("Download"), href: `api/clips/${clip.id}/video?download=1`,
+      onclick: (e) => e.stopPropagation() }, icon("download")));
+
+  async function load(append = false) {
+    const mine = ++generation;
+    const q = query(line.period());
+    q.set("offset", append ? clips.length : 0);
+    let page;
+    try { page = await api("clips?" + q); } catch (err) { return toast(err.message, true); }
+    if (mine !== generation) return; // a newer filter was chosen meanwhile
+    // A recording saved in the meantime shifts the pages, so skip what is already shown.
+    const known = new Set(append ? clips.map((c) => c.id) : []);
+    const fresh = page.clips.filter((c) => !known.has(c.id));
+    if (!append) { clips = []; list.replaceChildren(); }
+    let last = clips.length ? day(clips[clips.length - 1].start) : "";
+    const nodes = [];
+    for (const clip of fresh) {
+      if (day(clip.start) !== last) nodes.push(h("div", { className: "day" }, (last = day(clip.start))));
+      clips.push(clip);
+      nodes.push(row(clip));
+    }
+    list.append(...nodes);
+    total = page;
+    if (!clips.length) {
+      list.append(h("div", { className: "empty" }, icon("continuous"), h("p", {}, archived.includes(filter.instance)
+        ? t("No recordings in this period.") : t("No recordings yet. They appear here as soon as the first event has been backed up."))));
+    }
+    more.hidden = !page.clips.length || clips.length >= total.count;
+    summary.replaceChildren(h("span", {}, `${recordings(total.count)}, ${size(total.size)}`),
+      total.count ? h("a", { href: "api/zip?" + query(line.period()), onclick: (e) => {
+        if (!confirm(t("Download {recordings} ({size}) as one ZIP file?", { recordings: recordings(total.count), size: size(total.size) }))) e.preventDefault();
+      } }, t("Download all")) : "");
+  }
+
+  main.replaceChildren(
+    consoles.length > 1 ? segments(consoles.map((id) => [id, names[id] || t("{name} (removed)", { name: id })]), filter.instance, (id) => {
+      Object.assign(filter, { instance: id, camera: "" });
+      view.end = 0;
+      range = null;
+      selected.clear();
+      drawBar();
+      fillCameras();
+      refresh();
+    }) : "",
+    line.node,
+    h("div", { className: "row filters" }, cameraSelect, kindSelect, summary),
+    list, h("div", { className: "actions" }, more), bar);
+  main.firstElementChild.classList.toggle("consoles", consoles.length > 1);
+  fillCameras();
+  drawBar();
+  reload = refresh;
+  saved = savedBy(status);
+  await refresh();
+}
+
+const savedBy = (status) => status.instances.find((i) => i.id === filter.instance)?.clips.done?.count || 0;
+
+/** Called regularly. Shows new recordings, but never while someone is reading, choosing or watching. */
+export function recordingsTick(status) {
+  if (savedBy(status) === saved || scrollY > 100 || player.open || selected.size || range || view.end) return;
+  if (document.activeElement?.matches("input, select")) return;
+  saved = savedBy(status);
+  reload();
+}
+
+// --- player ---
+
+const player = $("player");
+const videoEl = player.querySelector("video");
+let playing = -1;
+
+function play(index) {
+  const clip = clips[index];
+  if (!clip) return;
+  playing = index;
+  const url = `api/clips/${clip.id}/video`;
+  $("p-error").hidden = true;
+  $("p-title").textContent = clip.camera_name;
+  $("p-sub").textContent = `${day(clip.start)}, ${time(clip.start)} · ${clip.kinds.split(",").map(kindName).join(", ")}`;
+  $("p-download").href = url + "?download=1";
+  $("p-newer").disabled = index === 0;
+  $("p-older").disabled = index === clips.length - 1;
+  videoEl.src = url;
+  videoEl.play().catch(() => {}); // autoplay may be blocked, the controls still work
+  document.querySelectorAll(".clip.on").forEach((e) => e.classList.remove("on"));
+  $("clip-" + clip.id)?.classList.add("on");
+  if (!player.open) player.showModal();
+}
+export const closePlayer = () => player.open && player.close();
+videoEl.addEventListener("error", () => { if (videoEl.getAttribute("src")) $("p-error").hidden = false; });
+player.addEventListener("close", () => { videoEl.pause(); videoEl.removeAttribute("src"); videoEl.load(); });
+player.addEventListener("click", (e) => { if (e.target === player) player.close(); });
+$("p-close").onclick = closePlayer;
+$("p-older").onclick = () => play(playing + 1);
+$("p-newer").onclick = () => play(playing - 1);

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import ssl
 import struct
 import time
@@ -57,6 +58,12 @@ class CertificateChanged(Offline):
         self.fingerprint = fingerprint
 
 
+def _why(err: Exception) -> str:
+    """The reason in few words. asyncio hides "Connection refused" behind "Connect call failed (address)"."""
+    text = getattr(err, "strerror", None) or str(err) or "timeout"
+    return os.strerror(err.errno) if text.startswith("Connect call failed") else text
+
+
 async def fetch_fingerprint(host: str, port: int) -> str:
     """SHA-256 of the certificate a console presents, used to pin it on first contact."""
     ctx = ssl.create_default_context()
@@ -66,7 +73,7 @@ async def fetch_fingerprint(host: str, port: int) -> str:
         async with asyncio.timeout(15):
             _, writer = await asyncio.open_connection(host, port, ssl=ctx)
     except (OSError, TimeoutError) as err:
-        raise Offline(f"Cannot connect to {host}:{port}: {err or 'timeout'}") from err
+        raise Offline(f"Cannot connect to {host}:{port}: {_why(err)}") from err
     cert = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
     writer.close()
     return hashlib.sha256(cert).hexdigest()
@@ -117,6 +124,7 @@ class ProtectClient:
         self._login_lock = asyncio.Lock()
         self._logged_in = 0.0
         self._event_types = EVENT_TYPES
+        self._line_free = 0.0  # when the bandwidth limit allows the next chunk
         # unsafe=True: consoles are mostly addressed by IP, for which cookies are refused otherwise.
         self.http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
 
@@ -216,7 +224,7 @@ class ProtectClient:
             resp = await self._get("video/export", params=params, timeout=timeout)
         except NoAnswer as err:  # a problem of this clip, or it would be retried forever
             raise ProtectError(str(err)) from err
-        size, began = 0, time.monotonic()
+        size = 0
         # Disk access runs in threads: a hanging network mount must not freeze the web interface.
         try:
             file = await asyncio.to_thread(target.open, "wb")
@@ -224,9 +232,7 @@ class ProtectClient:
                 while chunk := await _read(resp):
                     await asyncio.to_thread(file.write, chunk)
                     size += len(chunk)
-                    if self.inst.max_mbit:
-                        due = began + size * 8 / (self.inst.max_mbit * 1e6)
-                        await asyncio.sleep(max(0, due - time.monotonic()))
+                    await self._throttle(len(chunk))
             finally:
                 await asyncio.to_thread(file.close)
         finally:
@@ -234,13 +240,22 @@ class ProtectClient:
         await asyncio.to_thread(check_mp4, target)
         return size
 
+    async def _throttle(self, size: int) -> None:
+        """Keep all parallel downloads together below the bandwidth limit."""
+        if self.inst.max_mbit:
+            now = time.monotonic()
+            self._line_free = max(self._line_free, now) + size * 8 / (self.inst.max_mbit * 1e6)
+            await asyncio.sleep(self._line_free - now)
+
     async def updates(self) -> AsyncIterator[None]:
         """Yield whenever an event has finished. Only a wake-up call: data always comes from events()."""
         if not self._logged_in:
             await self._login(0.0)
         url = self.base + "/proxy/protect/ws/updates"
         try:
-            async with self.http.ws_connect(url, ssl=self.ssl, heartbeat=30, max_msg_size=0) as ws:
+            # A short goodbye, or stopping the backup of a silent console would take ten seconds.
+            patience = aiohttp.ClientWSTimeout(ws_close=1)
+            async with self.http.ws_connect(url, ssl=self.ssl, heartbeat=30, max_msg_size=0, timeout=patience) as ws:
                 async for msg in ws:
                     if msg.type is not aiohttp.WSMsgType.BINARY:
                         continue
@@ -278,7 +293,7 @@ class _Request:
         except aiohttp.ServerFingerprintMismatch as err:
             raise CertificateChanged(err.got.hex()) from err
         except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError) as err:
-            raise Offline(f"Cannot reach the console: {err.strerror or err or 'timeout'}") from err
+            raise Offline(f"Cannot reach the console: {_why(err)}") from err
         except (aiohttp.ClientError, OSError, TimeoutError) as err:
             raise NoAnswer(f"The console did not answer: {err or 'timeout'}") from err
 

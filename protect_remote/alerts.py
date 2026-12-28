@@ -12,7 +12,8 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 from .backup import Worker
-from .config import Smtp
+from .config import Config, Smtp
+from .i18n import translate
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ def problems(worker: Worker, store: Store, started: float, storage: str) -> dict
     # Time during which this program was not running does not count as an outage of the console.
     if inst.alerts.offline_minutes and now - max(contact, started) > inst.alerts.offline_minutes * 60:
         last = _when(contact) if contact else "never"
-        found["offline"] = f"Last contact: {last}. {worker.error}".strip()
+        found["offline"] = f"Last contact: {last}. {worker.error}" if worker.error else f"Last contact: {last}."
 
     since = store.newest(inst.id) or float(store.get(worker.key("since"), "0"))
     if not since:
@@ -74,24 +75,27 @@ def problems(worker: Worker, store: Store, started: float, storage: str) -> dict
     return found
 
 
-async def notify(worker: Worker, store: Store, smtp: Smtp, found: dict[str, str]) -> None:
+async def notify(worker: Worker, store: Store, cfg: Config, found: dict[str, str]) -> None:
     """Mail new, still unresolved and resolved problems. A mail that fails is tried again next time."""
-    inst, now = worker.inst, time.time()
+    inst, smtp, now = worker.inst, cfg.smtp, time.time()
     if not (smtp.host and inst.alerts.to):
         return
     for kind, title in TITLES.items():
         key = worker.key(f"alert:{kind}")
         sent = float(store.get(key, "0"))
         if kind in found and now - sent > REMIND:
-            subject, body = f"[{inst.name}] {title}", f"{title}\n\n{found[kind]}\n"
-            body += "\nRecordings of this console are currently NOT being backed up.\n" if kind != "no_video" else (
-                "\nEither nothing happened in front of the cameras, or recording or the backup is broken.\n"
-            )  # fmt: skip
+            subject, lines = title, [title, "", found[kind], ""]
+            lines += ["Recordings of this console are currently NOT being backed up."] if kind != "no_video" else [
+                "Either nothing happened in front of the cameras, or recording or the backup is broken."
+            ]  # fmt: skip
         elif kind not in found and sent:
-            subject, body = f"[{inst.name}] Resolved: {title}", f"Resolved: {title}\n"
+            subject = f"Resolved: {title}"
+            lines = [subject]
         else:
             continue
-        body += f"\nConsole: {inst.name} ({inst.host})\nTime: {_when(now)}\n"
+        lines += ["", f"Console: {inst.name} ({inst.host})", f"Time: {_when(now)}", ""]
+        subject = f"[{inst.name}] {translate(subject, cfg.language)}"
+        body = "\n".join(translate(line, cfg.language) if line else "" for line in lines)
         try:
             await asyncio.to_thread(send_mail, smtp, inst.alerts.to, subject, body)
         except (OSError, smtplib.SMTPException) as err:

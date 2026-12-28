@@ -7,7 +7,7 @@ from fake_protect import MP4
 
 from protect_remote import backup, protect
 from protect_remote.backup import Worker, kinds_of, wants
-from protect_remote.config import Cameras, Instance
+from protect_remote.config import Cameras
 from protect_remote.protect import AuthError, CertificateChanged, Offline, ProtectClient, ProtectError
 
 
@@ -49,7 +49,7 @@ def test_backfill_and_live_event(console, archive):
         assert newest["kinds"] == "person"
         assert archive.file(newest["id"]).read_bytes() == MP4
         assert fake.logins == 1
-        assert fake.max_parallel == 1
+        assert fake.max_parallel <= 2
         assert not list(archive.root.rglob("*.part"))
 
     console(test)
@@ -182,7 +182,7 @@ def test_wrong_password_and_unreachable(console):
         await fake.stop()
         await client.close()
         client = ProtectClient(inst)
-        with pytest.raises(Offline, match="Cannot reach the console: Connect call failed"):
+        with pytest.raises(Offline, match="Cannot reach the console: Connection refused"):
             await client.cameras()
         await client.close()
 
@@ -223,6 +223,8 @@ def test_certificate_check_can_be_skipped_or_strict(console):
 def test_reconnects_after_an_outage(console, archive, cert, monkeypatch):
     real_sleep = asyncio.sleep
     monkeypatch.setattr(backup.asyncio, "sleep", lambda s: real_sleep(min(s, 0.1)))
+    real_wait = backup._wait
+    monkeypatch.setattr(backup, "_wait", lambda event, s: real_wait(event, min(s, 0.1)))
 
     async def test(fake, inst):
         async def body(worker):
@@ -257,11 +259,82 @@ def test_kinds():
     assert event("smartDetectZone", "vehicle", "person") == ["person", "vehicle"]
     assert event("smartAudioDetect", "alrmSmoke") == ["audio"]
     assert event("smartDetectLine") == ["smart"]
-    inst = Instance(events=["person"])
-    assert wants(inst, ["person", "vehicle"])
-    assert not wants(inst, ["vehicle"])
-    assert wants(inst, ["drone"])  # unknown detections are never dropped silently
-    assert not wants(Instance(events=[]), ["drone"])
+    assert wants(["person"], ["person", "vehicle"])
+    assert not wants(["person"], ["vehicle"])
+    assert wants(["person"], ["drone"])  # unknown detections are never dropped silently
+    assert not wants([], ["drone"])
+
+
+def test_events_can_differ_per_camera(console, archive):
+    async def test(fake, inst):
+        fake.cameras.append(fake.camera("cam3", "Garden"))
+        for camera in ("cam1", "cam2", "cam3"):
+            fake.add_event(camera, "motion")
+            fake.add_event(camera, "smartDetectZone", smart=["person"])
+        assert await synced(inst, archive) == 3
+        found = {(r["camera"], r["kinds"]) for r in archive.db.execute("SELECT * FROM clips")}
+        assert found == {("cam1", "motion"), ("cam2", "person"), ("cam2", "motion")}
+
+    console(test, events=["motion"], camera_events={"cam2": ["motion", "person"], "cam3": []})
+
+
+@pytest.mark.parametrize("limit", [1, 3])
+def test_parallel_downloads(console, archive, limit):
+    async def test(fake, inst):
+        fake.export_delay = 0.1
+        for i in range(8):
+            fake.add_event(ago=60 + i)
+        await with_worker(inst, archive, lambda worker: until(lambda: done(archive) == 8))
+        assert fake.max_parallel == limit
+        assert len(fake.exports) == 8  # no clip twice
+
+    console(test, parallel_downloads=limit)
+
+
+def test_only_one_download_tries_while_things_go_wrong(console, archive):
+    async def test(fake, inst):
+        fake.export_mode = "error"
+        for i in range(8):
+            fake.add_event(ago=60 + i)
+
+        async def body(worker):
+            await until(lambda: worker._trouble)
+            await asyncio.sleep(0.5)
+            assert len(fake.exports) <= 3  # the ones in flight, then a pause
+            assert worker._trouble == 1
+
+        await with_worker(inst, archive, body)
+
+    console(test, parallel_downloads=3)
+
+
+def test_bandwidth_limit_is_shared(console, archive):
+    async def test(fake, inst):
+        for i in range(4):
+            fake.add_event(ago=60 + i)
+        began = time.monotonic()
+        await with_worker(inst, archive, lambda worker: until(lambda: done(archive) == 4))
+        assert time.monotonic() - began > 4 * len(MP4) * 8 / 10e6 * 0.95
+
+    console(test, parallel_downloads=4, max_mbit=10)
+
+
+def test_reconnect_does_not_wait_for_the_next_attempt(console, archive):
+    async def test(fake, inst):
+        await fake.stop()
+
+        async def body(worker):
+            assert worker.state == "connecting"
+            await until(lambda: worker.state == "disconnected")
+            await fake.start(*cert_files)
+            worker.reconnect()
+            assert worker.state == "connecting"
+            await until(lambda: worker.state == "connected", 3)
+
+        cert_files = fake.files
+        await with_worker(inst, archive, body)
+
+    console(test)
 
 
 def test_mp4_check(tmp_path):

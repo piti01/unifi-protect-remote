@@ -8,7 +8,7 @@ import re
 import shutil
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -146,12 +146,13 @@ class Store:
         """Queue clips as (instance, event, camera, camera_name, kinds, start, end, next_try)."""
         return self._insert("instance,event,camera,camera_name,kinds,start,end,next_try", rows)
 
-    def next_pending(self, instance: str) -> sqlite3.Row | None:
+    def next_pending(self, instance: str, busy: Collection[int] = ()) -> sqlite3.Row | None:
         """Newest first: after an outage, the latest footage matters most."""
-        return self.db.execute(
-            "SELECT * FROM clips WHERE instance=? AND status='pending' AND next_try<=? ORDER BY start DESC LIMIT 1",
-            (instance, time.time()),
-        ).fetchone()
+        rows = self.db.execute(
+            "SELECT * FROM clips WHERE instance=? AND status='pending' AND next_try<=? ORDER BY start DESC LIMIT ?",
+            (instance, time.time(), len(busy) + 1),
+        )
+        return next((r for r in rows if r["id"] not in busy), None)
 
     def done(self, clip: int, path: str, size: int) -> None:
         self.db.execute("UPDATE clips SET status='done', path=?, size=?, error=NULL WHERE id=?", (path, size, clip))
@@ -174,6 +175,12 @@ class Store:
     def drop_pending(self, instance: str) -> None:
         """Forget what is not downloaded yet, because the selection of cameras or events changed."""
         self.db.execute("DELETE FROM clips WHERE instance=? AND status!='done'", (instance,))
+
+    def forget(self, instance: str) -> None:
+        """The console was removed. Its recordings stay, everything else goes."""
+        self.drop_pending(instance)
+        self.db.execute("DELETE FROM cameras WHERE instance=?", (instance,))
+        self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?)=?", (len(instance) + 1, f"{instance}:"))
 
     def newest(self, instance: str) -> float:
         row = self.db.execute(
@@ -272,6 +279,24 @@ class Store:
         where, args = self._where(query)
         row = self.db.execute(f"SELECT count(*), sum(size) FROM clips WHERE {where}", args).fetchone()  # noqa: S608
         return row[0], row[1] or 0
+
+    def timeline(self, query: dict[str, Any], buckets: int) -> list[int]:
+        """How many recordings start in each of `buckets` equal parts of the time from since to until."""
+        width = (query["until"] - query["since"]) / buckets
+        where, args = self._where(query)
+        counts = [0] * buckets
+        for part, count in self.db.execute(
+            f"SELECT CAST((start-?)/? AS INTEGER), count(*) FROM clips WHERE {where} GROUP BY 1",  # noqa: S608
+            [query["since"], width, *args],
+        ):
+            counts[min(part, buckets - 1)] += count
+        return counts
+
+    def span(self, query: dict[str, Any]) -> tuple[float, float]:
+        """Start of the oldest and the newest matching recording, whatever the time range."""
+        where, args = self._where(query | {"since": 0, "until": 0})
+        row = self.db.execute(f"SELECT min(start), max(start) FROM clips WHERE {where}", args).fetchone()  # noqa: S608
+        return row[0] or 0.0, row[1] or 0.0
 
     def file(self, clip_id: int) -> Path | None:
         row = self.db.execute("SELECT path FROM clips WHERE id=? AND status='done'", (clip_id,)).fetchone()

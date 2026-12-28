@@ -3,11 +3,17 @@
 A small service that copies UniFi Protect recordings to another machine in near real time. When the console is
 broken, stolen, hacked or burnt, its footage is still there.
 
+> [!NOTE]
+> This is an independent open-source project. It is not affiliated with, endorsed by or supported by Ubiquiti Inc.
+> UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
+
 - **Near real time.** The console reports a finished event, and the clip is downloaded seconds later.
-- **Gentle on the console.** One download at a time, with pauses. No polling storms, no endless retries.
-- **Several consoles**, each with its own cameras, events, retention and alert recipients.
+- **Gentle on the console.** Few parallel downloads, a bandwidth limit and pauses. No polling storms, no endless
+  retries.
+- **Several consoles**, each with its own cameras, events, retention and alert recipients. Events can differ per camera.
 - **Alerts by e-mail** when the connection is lost, no new recordings arrive or the storage fails.
-- **Web interface** to set everything up, watch recordings and download them, one by one or as a ZIP file.
+- **Web interface** in English and German to set everything up, find recordings on a timeline, watch them and download
+  them, one by one or as a ZIP file.
 - **Small.** Two Python dependencies, about 50 MB of memory, no database server, no ffmpeg, no rclone.
 
 > [!IMPORTANT]
@@ -55,8 +61,8 @@ If you store recordings elsewhere, change `ReadWritePaths` in the service file, 
 3. Reach the console from the server through a **VPN**, such as WireGuard. Do not expose the console to the internet.
 
 The first connection remembers the console's certificate. If it changes later, the service refuses to send the
-password until you confirm the new certificate under *Settings → Connect*, then *Save*. If your console changes its
-certificate often, set *Certificate check* to *Skip* (`tls: skip`), preferably only within a VPN.
+password until you confirm the new certificate under *Settings → Connection → Test connection*, then *Save*. If your
+console changes its certificate often, set *Certificate check* to *Skip* (`tls: skip`), preferably only within a VPN.
 
 ## Configuration
 
@@ -69,11 +75,16 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
 | `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
 | `events: continuous` | Full footage of cameras that record *always*. Off by default: it needs a lot of space and keeps the console busy. |
+| `camera_events` | Other events for single cameras, by camera ID. All others use `events`. |
+| `parallel_downloads` | Downloads at the same time, 2 by default. Set 1 for a console at its limit. |
+| `max_mbit` | Bandwidth limit for all downloads of a console together, 100 Mbit/s by default. 0 is unlimited. |
+| `language` | Language of e-mails, `en` or `de`. The web interface follows the browser and can be switched at the top. |
 | `backfill_days` | How far back existing recordings are fetched. |
 | `retention_days` | How long recordings are kept, counted back from the **newest recording**. |
 
 Retention is counted from the newest recording on purpose. If the console is gone, nothing new arrives, and so
-nothing expires. Recordings that are deleted on the console are never deleted here.
+nothing expires. Recordings that are deleted on the console are never deleted here. Removing a console from the
+settings stops its backup at once and keeps its recordings, which then no longer expire.
 
 ## Alerts
 
@@ -88,8 +99,8 @@ so let a monitoring service check `http://<server>:8080/healthz`: it answers `{"
 
 ## When disaster strikes
 
-Open the web interface, filter by camera and date, and download what you need. If only the disk is left, the files
-speak for themselves and play in any player:
+Open the web interface, choose the console, drag over the timeline to pick the period, and download what you need.
+If only the disk is left, the files speak for themselves and play in any player:
 
 ```
 /backup/home/front-door/2026-12-24/20261224T140322+0100_35s_person-vehicle_<camera id>_<event id>.mp4
@@ -113,4 +124,5 @@ Recordings cannot be imported back into Protect. This is an archive, not an imag
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE). Not affiliated with Ubiquiti.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE). Not affiliated with
+Ubiquiti Inc.

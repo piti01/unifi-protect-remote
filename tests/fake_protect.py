@@ -62,6 +62,8 @@ class FakeProtect:
         self.sockets: set[web.WebSocketResponse] = set()
         self.runner: web.AppRunner | None = None
         self.port = 0
+        self.files: tuple[Path, Path] | None = None
+        self.deaf = False  # never answers when the client closes the live connection
 
     @staticmethod
     def camera(key: str, name: str, mode: str = "detections") -> dict:
@@ -141,6 +143,8 @@ class FakeProtect:
         await ws.prepare(request)
         self.sockets.add(ws)
         try:
+            while self.deaf:
+                await asyncio.sleep(0.1)
             async for _ in ws:
                 pass
         finally:
@@ -148,6 +152,7 @@ class FakeProtect:
         return ws
 
     async def start(self, cert: Path, key: Path, port: int = 0) -> None:
+        self.files = cert, key
         app = web.Application()
         app.router.add_post("/api/auth/login", self._login)
         app.router.add_get("/proxy/protect/api/cameras", self._cameras)

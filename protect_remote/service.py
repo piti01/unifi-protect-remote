@@ -47,15 +47,20 @@ class Service:
         async with self._changing:
             self.store.open_storage(new.storage)  # refuse a folder we cannot write to before saving
             config.save(self.path, new)
+            removed = {i.id for i in self.config.instances} - {i.id for i in new.instances}
             self.config = new
             await self._restart()
+            for key in removed:
+                self.store.forget(key)
 
     async def _restart(self) -> None:
         wanted = {i.id: i for i in self.config.instances if i.enabled}
         for key, worker in list(self.workers.items()):
             if wanted.get(key) != worker.inst:
-                self._tasks[key].cancel()
-                await asyncio.gather(self._tasks.pop(key), return_exceptions=True)
+                task = self._tasks.pop(key)
+                task.cancel()
+                # Cleaning up can hang together with a network share, and must not block the settings.
+                await asyncio.wait({task}, timeout=5)
                 del self.workers[key]
                 self.problems.pop(key, None)
         for key, inst in wanted.items():
@@ -81,7 +86,7 @@ class Service:
             for key, worker in list(self.workers.items()):
                 try:
                     self.problems[key] = alerts.problems(worker, self.store, self.started, storage)
-                    await alerts.notify(worker, self.store, self.config.smtp, self.problems[key])
+                    await alerts.notify(worker, self.store, self.config, self.problems[key])
                     if time.time() - cleaned > 3600 and (not storage or "free" in storage):
                         while removed := await self.store.prune(key, worker.inst.retention_days):
                             log.info("[%s] removed %d expired clips", key, removed)

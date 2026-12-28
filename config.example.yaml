@@ -2,6 +2,7 @@
 host: 0.0.0.0          # address and port of the web interface, restart after changing
 port: 8080
 storage: /backup       # local folder, or an SMB/NFS share that is already mounted
+language: en           # language of e-mails, en or de. The web interface follows the browser
 
 smtp:                  # one e-mail account for all consoles
   host: smtp.example.com
@@ -26,11 +27,13 @@ instances:             # one entry per UniFi Protect console
     ids: []
   events: [motion, person, vehicle, animal, package, licensePlate, face, audio, ring]
   # add "continuous" for the full footage of cameras that record around the clock
+  camera_events: {}    # exceptions for single cameras, for example {<camera id>: [person, vehicle]}
   backfill_days: 7     # how far back to fetch existing recordings
   retention_days: 30   # 0 keeps everything
   poll_seconds: 120    # safety net, new events are reported live
   pause_seconds: 2     # between downloads
-  max_mbit: 0          # bandwidth limit, 0 is unlimited
+  parallel_downloads: 2  # 1 is the gentlest, for consoles at their limit
+  max_mbit: 100        # bandwidth limit for all downloads of this console together, 0 is unlimited
   alerts:
     to: [you@example.com]
     no_video_hours: 24    # 0 turns this alert off

@@ -1,4 +1,6 @@
+import asyncio
 import io
+import time
 import zipfile
 
 import pytest
@@ -62,7 +64,7 @@ def test_setup_from_nothing_to_running_backup(site, tmp_path):
         await set_up(client, fake, form)
         status = await call(client, "GET", "/api/status")
         assert status["setup"] is False
-        assert status["instances"][0]["online"] is True
+        assert status["instances"][0]["state"] == "connected"
         saved = yaml.safe_load((tmp_path / "cfg" / "config.yaml").read_text())
         assert saved["instances"][0]["password"] == "secret"
 
@@ -168,5 +170,84 @@ def test_a_login_can_be_added(site, monkeypatch):
             path = route.resource.canonical
             resp = await client.request(route.method, path.replace("{id}", "1").replace("{name}", "app.js"), json={})
             assert (resp.status == 401) == (path not in auth.PUBLIC), path
+
+    site(test)
+
+
+def test_a_console_is_checked_before_it_is_added(site):
+    async def test(client, fake, form):
+        await set_up(client, fake, form)
+        second = form["instances"][0] | {"name": "Office", "fingerprint": ""}
+        for bad, message in (
+            ({"password": "wrong"}, "wrong username or password"),
+            ({"port": 1}, ": Connection refused"),
+            ({"name": "Home"}, "unique"),
+        ):
+            assert message in (await call(client, "POST", "/api/instances", second | bad, 400))["error"]
+        assert len((await call(client, "GET", "/api/config"))["instances"]) == 1
+        assert await call(client, "POST", "/api/instances", second) == {"id": "office", "cameras": 2}
+        cfg = await call(client, "GET", "/api/config")
+        assert len(cfg["instances"][1]["fingerprint"]) == 64
+        assert len(cfg["instances"][1]["known_cameras"]) == 2
+        # Changing a connection is checked, too. Other settings can be saved while the console is away.
+        fake.sessions.clear()
+        await fake.stop()
+        cfg["instances"][0]["retention_days"] = 5
+        await call(client, "PUT", "/api/config", cfg)
+        cfg["instances"][0] |= {"username": "other"}
+        assert "Cannot reach" in (await call(client, "PUT", "/api/config", cfg, 400))["error"]
+
+    site(test)
+
+
+def test_saving_does_not_log_in_again_after_a_test(site):
+    async def test(client, fake, form):
+        await set_up(client, fake, form)
+        assert fake.logins == 2  # the test and the worker
+
+    site(test)
+
+
+def test_delete_a_console_while_it_downloads(site, tmp_path):
+    async def test(client, fake, form):
+        store = await set_up(client, fake, form)
+        fake.deaf = True
+        fake.export_delay = 60
+        second = form["instances"][0] | {"name": "Office"}
+        await call(client, "POST", "/api/instances", second)
+
+        async def office():
+            return (await call(client, "GET", "/api/status"))["instances"][1]
+
+        while len((await office())["current"]) < 2:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1.2)  # the live connection is up as well
+        began = time.monotonic()
+        await call(client, "DELETE", "/api/instances/office", {})
+        assert time.monotonic() - began < 4
+        assert [i["id"] for i in (await call(client, "GET", "/api/status"))["instances"]] == ["home"]
+        assert "office" not in (tmp_path / "cfg" / "config.yaml").read_text().lower()
+        assert store.stats("office") == {}
+        assert not list((tmp_path / "videos").rglob("*.part"))
+        await call(client, "DELETE", "/api/instances/home", {})
+        status = await call(client, "GET", "/api/status")
+        assert status["setup"] is False  # the recordings are still there and must stay reachable
+        assert (await call(client, "GET", "/api/clips?instance=home"))["count"] == 3
+        fake.deaf = False
+
+    site(test)
+
+
+def test_timeline(site):
+    async def test(client, fake, form):
+        await set_up(client, fake, form)  # one, two and three hours ago
+        now = time.time()
+        path = f"/api/timeline?instance=home&since={now - 9000}&until={now}&buckets=5"  # 30 minutes each
+        found = await call(client, "GET", path)
+        assert found["counts"] == [1, 0, 1, 0, 0]
+        assert now - found["first"] == pytest.approx(3 * 3600, abs=60)  # also outside the range
+        assert now - found["last"] == pytest.approx(3600, abs=60)
+        assert (await call(client, "GET", "/api/timeline?instance=other"))["counts"] == []
+        await call(client, "GET", "/api/timeline?buckets=x", status=400)
 
     site(test)

@@ -5,7 +5,7 @@ import pytest
 
 from protect_remote import alerts
 from protect_remote.backup import Worker
-from protect_remote.config import Alerts, Instance, Smtp
+from protect_remote.config import Alerts, Config, Instance, Smtp
 
 HOUR = 3600
 SMTP = Smtp(host="mail", sender="backup@example.com")
@@ -72,7 +72,7 @@ def test_storage(worker, archive):
 
 
 def test_one_mail_per_problem_a_reminder_and_the_all_clear(worker, archive, outbox):
-    notify = lambda found: asyncio.run(alerts.notify(worker, archive, SMTP, found))  # noqa: E731
+    notify = lambda found: asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), found))  # noqa: E731
     notify({"offline": "gone"})
     notify({"offline": "gone"})
     assert [m[1] for m in outbox] == ["[Home] Connection to UniFi Protect lost"]
@@ -92,9 +92,9 @@ def test_failed_mail_is_tried_again(worker, archive, outbox, monkeypatch):
 
     with monkeypatch.context() as m:
         m.setattr(alerts, "send_mail", broken)
-        asyncio.run(alerts.notify(worker, archive, SMTP, {"offline": "gone"}))
+        asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), {"offline": "gone"}))
     assert "no route" in archive.get("mail_error")
-    asyncio.run(alerts.notify(worker, archive, SMTP, {"offline": "gone"}))
+    asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), {"offline": "gone"}))
     assert len(outbox) == 1
     assert not archive.get("mail_error")
 
