@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+from bisect import bisect_left
 from functools import partial
 from pathlib import Path
 
@@ -140,6 +141,8 @@ class Worker:
         selection = json.dumps([inst.cameras.mode, sorted(inst.cameras.ids), sorted(inst.events), days])
         if inst.camera_events:
             selection += json.dumps(inst.camera_events, sort_keys=True)
+        if inst.skip_motion:
+            selection += json.dumps(["skip_motion", inst.skip_motion_seconds])
         if store.get(self.key("selection")) != selection:
             store.drop_pending(inst.id)
             store.unset(self.key("synced"))
@@ -148,20 +151,38 @@ class Worker:
         begin = max(oldest, synced - (DAY if full else OVERLAP))
 
         rows, running = [], now
+        window = round(inst.skip_motion_seconds * 1000) if inst.skip_motion else 0  # in ms, like the events
+        motions: list[tuple[dict, tuple]] = []  # decided once all detections are known
+        detections: dict[str, list[tuple[int, bool]]] = {}  # camera -> start in ms and whether it has ended
         if set().union(*wanted.values()) - {"continuous"}:
-            async for event in self.client.events(begin, now):
+            async for event in self.client.events(begin - window / 1000, now):
                 camera = cameras.get(event.get("camera") or "")
                 if not camera or not event.get("start"):
                     continue
                 start, end = event["start"] / 1000, (event.get("end") or 0) / 1000
+                kinds = kinds_of(event)
+                wanted_here = wants(wanted.get(camera["id"], ()), kinds)
+                # Only a detection that is saved itself can stand in for the motion. A ring cannot: it is too short.
+                if inst.skip_motion and wanted_here and kinds not in (["motion"], ["ring"]):
+                    detections.setdefault(camera["id"], []).append((event["start"], bool(end)))
                 if not end:
                     running = min(running, start)
                     continue
-                kinds = kinds_of(event)
-                if wants(wanted.get(camera["id"], ()), kinds):
-                    rows.append(self._row(event["id"], camera, kinds, start, max(end, start + MIN_CLIP)))
+                if not wanted_here:
+                    continue
+                row = self._row(event["id"], camera, kinds, start, max(end, start + MIN_CLIP))
+                if not inst.skip_motion or kinds != ["motion"]:
+                    rows.append(row)
+                elif start >= begin:  # earlier ones were decided before, when their detections were in view
+                    motions.append((event, row))
         else:
             await self.client.cameras()  # nothing to ask for, but notice when the console is gone
+        for event, row in motions:
+            verdict = _duplicate(event["start"], detections.get(event["camera"], []), window, now)
+            if verdict is None:
+                running = min(running, event["start"] / 1000)  # look again
+            elif not verdict:
+                rows.append(row)
         for key, events in wanted.items():
             if "continuous" in events and cameras[key]["mode"] == "always":
                 first = int(begin // CONTINUOUS) * CONTINUOUS
@@ -257,6 +278,19 @@ class Worker:
             raise
         self.store.done(clip["id"], path, size)
         log.info("[%s] saved %s (%.1f MB)", self.inst.id, path, size / 1e6)
+
+
+def _duplicate(start: int, detections: list[tuple[int, bool]], window: int, now: float) -> bool | None:
+    """Whether a detection started at most `window` ms before or after this motion. None: too early to say."""
+    waiting = now * 1000 < start + window
+    for other, ended in detections[bisect_left(detections, (start - window,)) :]:
+        if other > start + window:
+            break
+        if ended:
+            return True
+        # Its clip can only be fetched when it ends. If that takes long, a duplicate is better than no footage.
+        waiting = waiting or other / 1000 > now - OVERLAP
+    return None if waiting else False
 
 
 async def _wait(event: asyncio.Event, seconds: float) -> bool:

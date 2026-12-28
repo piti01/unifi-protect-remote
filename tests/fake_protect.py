@@ -183,7 +183,10 @@ async def demo(video: Path | None, port: int) -> None:
                ("ring", ()), ("smartAudioDetect", ("alrmSmoke",))]  # fmt: skip
     for _ in range(150):
         kind, smart = random.choice(choices)
-        fake.add_event(random.choice(["cam1", "cam2", "cam3"]), kind, random.uniform(60, 3 * 86400), 12, smart)
+        camera, ago = random.choice(["cam1", "cam2", "cam3"]), random.uniform(60, 3 * 86400)
+        fake.add_event(camera, kind, ago, 12, smart)
+        if kind == "smartDetectZone":  # consoles often list the same moment as motion, too
+            fake.add_event(camera, "motion", ago + random.uniform(-2, 2), 12)
     with tempfile.TemporaryDirectory() as folder:
         cert, key, _ = make_cert(Path(folder))
         await fake.start(cert, key, port)

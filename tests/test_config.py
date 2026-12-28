@@ -90,5 +90,5 @@ def test_example_file_is_valid():
     cfg = config.load(Path(__file__).parent.parent / "config.example.yaml")
     default = config.Instance()
     for name in ("cameras", "events", "backfill_days", "retention_days", "poll_seconds", "pause_seconds", "max_mbit",
-                 "parallel_downloads", "camera_events"):  # fmt: skip
+                 "parallel_downloads", "camera_events", "skip_motion", "skip_motion_seconds"):  # fmt: skip
         assert getattr(cfg.instances[0], name) == getattr(default, name), name

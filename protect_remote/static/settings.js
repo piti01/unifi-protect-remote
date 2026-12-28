@@ -122,10 +122,18 @@ function cameraForm(inst, kinds) {
     return box;
   };
 
+  const seconds = h("input", { type: "number", min: 0, max: 60, step: "any", ariaLabel: t("Skip duplicate motion recordings"),
+    value: inst.skip_motion_seconds, disabled: !inst.skip_motion, oninput: (e) => (inst.skip_motion_seconds = Number(e.target.value)) });
+  const duplicates = line("div", t("Skip duplicate motion recordings"),
+    t("If a smart detection, such as a person, starts at about the same time on the same camera, only the detection is saved."),
+    h("span", { className: "before" }, t("within")), seconds, t("seconds"),
+    onOff(inst.skip_motion, (on) => { inst.skip_motion = on; seconds.disabled = !on; }, t("Skip duplicate motion recordings")));
+
   const node = h("div", {},
     h("h3", {}, t("Default for all cameras of this console")),
     kindPills(inst.events, kinds, () => { update(); node.querySelectorAll("details[open]").forEach((d) => d.dispatchEvent(new Event("toggle"))); }),
     warning,
+    h("div", { className: "fields" }, duplicates),
     h("h3", {}, t("Cameras")),
     switchRow(t("Back up new cameras automatically"), t("Applies to cameras that you add in Protect later."), inst.cameras.mode === "exclude", (on) => {
       // Keep the same cameras backed up when switching, instead of inverting the choice.

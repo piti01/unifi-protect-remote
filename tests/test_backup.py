@@ -278,6 +278,97 @@ def test_events_can_differ_per_camera(console, archive):
     console(test, events=["motion"], camera_events={"cam2": ["motion", "person"], "cam3": []})
 
 
+def saved(store):
+    return sorted((r["camera"], r["kinds"]) for r in store.db.execute("SELECT * FROM clips"))
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_motion_is_skipped_next_to_a_detection(console, archive, on):
+    async def test(fake, inst):
+        def pair(ago, apart, camera="cam1", kind="smartDetectZone", smart=("person",)):
+            motion = fake.add_event("cam1", ago=ago)
+            other = fake.add_event(camera, kind, smart=smart)
+            other["start"] = motion["start"] + apart
+            other["end"] = other["start"] + 10_000
+
+        pair(1000, 3000)
+        pair(2000, -3000)
+        assert await synced(inst, archive) == (2 if on else 4)
+        assert ("cam1", "motion") not in saved(archive) or not on
+        # None of these stands in for the motion.
+        pair(3000, 3001)
+        pair(4000, -3001)
+        pair(5000, 0, camera="cam2")
+        pair(6000, 0, smart=("vehicle",))  # not backed up
+        pair(7000, 0, kind="ring", smart=())
+        archive.unset("home:synced")
+        await synced(inst, archive)
+        assert saved(archive).count(("cam1", "motion")) == (5 if on else 7)
+
+    console(test, events=["motion", "person", "ring"], skip_motion=on)
+
+
+def test_switching_off_skipping_fetches_the_motion(console, archive):
+    async def test(fake, inst):
+        fake.add_event()
+        fake.add_event(kind="smartDetectZone", smart=["person"])
+        await synced(inst, archive)
+        assert saved(archive) == [("cam1", "person")]
+        inst.skip_motion = False
+        await synced(inst, archive)
+        assert saved(archive) == [("cam1", "motion"), ("cam1", "person")]
+
+    console(test, skip_motion=True)
+
+
+def test_motion_waits_for_a_running_detection_but_not_forever(console, archive, monkeypatch):
+    async def test(fake, inst):
+        fake.add_event(ago=100)
+        person = fake.add_event(ago=99, kind="smartDetectZone", smart=["person"], length=None)
+        assert await synced(inst, archive) == 0
+        person["end"] = person["start"] + 60_000
+        assert await synced(inst, archive) == 1
+        assert saved(archive) == [("cam1", "person")]
+
+        fake.add_event("cam2", ago=50)
+        fake.add_event("cam2", "smartDetectZone", 49, None, ["person"])
+        assert await synced(inst, archive) == 0
+        monkeypatch.setattr(backup, "OVERLAP", 40)
+        assert await synced(inst, archive) == 1
+        assert ("cam2", "motion") in saved(archive)
+
+    console(test, skip_motion=True)
+
+
+def test_fresh_motion_waits_until_a_detection_could_have_started(console, archive):
+    async def test(fake, inst):
+        motion = fake.add_event(ago=5, length=1)
+        assert await synced(inst, archive) == 0
+        motion["start"] -= 60_000
+        motion["end"] -= 60_000
+        assert await synced(inst, archive) == 1
+
+    console(test, skip_motion=True, skip_motion_seconds=30)
+
+
+def test_detection_just_before_the_checked_period_still_counts(console, archive, monkeypatch):
+    monkeypatch.setattr(backup, "OVERLAP", 0)
+
+    async def test(fake, inst):
+        fake.add_event("cam1", "smartDetectZone", 101, smart=["person"])
+        fake.add_event("cam1", "motion", 99)
+        worker = Worker(inst, archive)
+        worker.client = ProtectClient(inst)
+        await worker.sync()
+        archive.db.execute("DELETE FROM clips")
+        archive.set("home:synced", time.time() - 100)
+        await worker.sync()
+        await worker.client.close()
+        assert saved(archive) == [("cam1", "person")]
+
+    console(test, skip_motion=True)
+
+
 @pytest.mark.parametrize("limit", [1, 3])
 def test_parallel_downloads(console, archive, limit):
     async def test(fake, inst):

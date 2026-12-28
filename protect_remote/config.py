@@ -67,6 +67,8 @@ class Instance:
     cameras: Cameras = field(default_factory=Cameras)
     events: list[str] = field(default_factory=lambda: list(DEFAULT_KINDS))
     camera_events: dict[str, list[str]] = field(default_factory=dict)  # camera id -> replaces `events`
+    skip_motion: bool = False  # no motion clip if a detection on the same camera starts at about the same time
+    skip_motion_seconds: float = 3  # how far apart the two may start
     backfill_days: float = 7
     retention_days: float = 30  # 0 keeps everything
     poll_seconds: int = 120
@@ -187,6 +189,8 @@ def parse(data: Any) -> Config:
             raise ConfigError(f"{label}: unknown alerts {', '.join(sorted(bad))}")
         inst.alerts.low_space_percent = min(100, inst.alerts.low_space_percent)
         # Protects the console from a typo such as poll_seconds: 0.
+        # A long time would drop motion that has nothing to do with the detection.
+        inst.skip_motion_seconds = min(60, inst.skip_motion_seconds)
         inst.poll_seconds = max(15, int(inst.poll_seconds))
         inst.parallel_downloads = min(16, max(1, int(inst.parallel_downloads)))
     return cfg

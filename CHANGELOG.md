@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Optional for each console: a motion is not saved if a smart detection on the same camera starts at most 3 seconds
+  before or after it, so that the same moment is not stored twice (`skip_motion`, `skip_motion_seconds`).
+
 ## 2026-12c
 
 - The tabs of a console are centered, and the switch for new cameras stands out above the list of cameras.
