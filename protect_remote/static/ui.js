@@ -52,6 +52,7 @@ export const t = (text, values = {}) => (catalog[text] || text).replace(/\{(\w+)
 export const kindName = (kind) => ({
   motion: t("Motion"), person: t("Person"), vehicle: t("Vehicle"), animal: t("Animal"), package: t("Package"),
   licensePlate: t("License plate"), face: t("Face"), audio: t("Sound alarm"), ring: t("Doorbell"),
+  access: t("Fingerprint or card"),
   continuous: t("Continuous recording"), smart: t("Other detection"), several: t("Several at once"),
 })[kind] || kind;
 

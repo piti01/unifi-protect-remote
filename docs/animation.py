@@ -277,6 +277,7 @@ async def story(film: Film) -> None:
     await film.click(
         "document.querySelector('nav a[href=\"#/settings\"]')", "document.querySelector('details.console')"
     )
+    await film.shot(700)  # the whole new page, because moving the pointer stores only its surroundings
     await film.click(
         "document.querySelector('details.console summary .name')", "document.querySelector('details[open]')"
     )
@@ -296,7 +297,8 @@ async def fake_console(folder: Path, name: str, cameras: dict[str, int], video: 
             continue
         camera = dice.choices(range(len(cameras)), list(cameras.values()))[0]
         kind, smart, _ = dice.choices(EVENTS, [e[2] for e in EVENTS])[0]
-        fake.add_event(f"cam{camera}", kind, ago, dice.uniform(10, 45), smart)
+        # Not much longer than SCENE, or every recording would be marked as incomplete.
+        fake.add_event(f"cam{camera}", kind, ago, dice.uniform(10, 10.8), smart)
     folder.mkdir()
     cert, key, _ = make_cert(folder)
     await fake.start(cert, key)

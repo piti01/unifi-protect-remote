@@ -151,6 +151,7 @@ def test_a_bad_folder_changes_nothing_or_only_itself(archive, tmp_path):
 def test_index_of_an_older_version_is_upgraded(archive, tmp_path):
     file = add_done(archive, "a", 1)
     archive.db.execute("ALTER TABLE clips DROP COLUMN root")
+    archive.db.execute("ALTER TABLE clips DROP COLUMN length")
     archive.unset("storages")
     archive.set("storage", archive.root)
     (archive.root / MARKER).unlink()

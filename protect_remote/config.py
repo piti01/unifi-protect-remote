@@ -14,13 +14,15 @@ import yaml
 
 from .i18n import LANGUAGES, msg
 
-# What a user can choose to back up. "audio" covers every sound alarm, "continuous" is 24/7 footage.
+# What a user can choose to back up. "audio" covers every sound alarm, "access" a
+# fingerprint or card at a doorbell, "continuous" is 24/7 footage.
 EVENT_KINDS = [
-    "motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring", "continuous",
+    "motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring", "access",
+    "continuous",
 ]  # fmt: skip
 DEFAULT_KINDS = [k for k in EVENT_KINDS if k != "continuous"]
 ALERT_KINDS = ["offline", "no_video", "failed", "low_space", "storage"]
-VERSION = 2  # of the file, see _upgrade()
+VERSION = 3  # of the file, see _upgrade()
 MAX_TEXT = 1000  # characters of any single text
 
 
@@ -248,15 +250,24 @@ def parse(data: Any) -> Config:
 
 def _upgrade(data: Any) -> Any:
     """Bring a file of an older version up to date, before unknown settings are refused."""
-    if isinstance(data, dict) and data.get("version") is None:  # until 2026-12g
+    if not isinstance(data, dict) or data.get("version") not in (None, 2):
+        return data
+    instances = data.get("instances")
+    instances = [i for i in instances if isinstance(i, dict)] if isinstance(instances, list) else []
+    if data.get("version") is None:  # until 2026-12g
         data.pop("zip_max_gb", None)
-        instances = data.get("instances")
-        for inst in instances if isinstance(instances, list) else []:
-            alerts = inst.get("alerts") if isinstance(inst, dict) else None
+        for inst in instances:
+            alerts = inst.get("alerts")
             send = alerts.get("send") if isinstance(alerts, dict) else None
             if send and isinstance(send, list):  # a new alert is on, unless someone has switched off all of them
                 send.append("failed")
-        data["version"] = VERSION
+    for inst in instances:  # until 2026-12i
+        own = inst.get("camera_events")
+        for events in [inst.get("events"), *(own.values() if isinstance(own, dict) else [])]:
+            # Whoever saved every event wants the new one, too. Others have made a choice.
+            if isinstance(events, list) and all(k in events for k in DEFAULT_KINDS if k != "access"):
+                events.append("access")
+    data["version"] = VERSION
     return data
 
 

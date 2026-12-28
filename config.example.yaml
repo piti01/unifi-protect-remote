@@ -1,5 +1,5 @@
 # Every setting with its default. The setup assistant writes this file for you.
-version: 2             # of this file, leave it as it is
+version: 3             # of this file, leave it as it is
 host: 0.0.0.0          # address and port of the web interface, restart after changing
 port: 8080
 storage: /backup       # local folder, or an SMB/NFS share that is already mounted
@@ -30,7 +30,8 @@ instances:             # one entry per UniFi Protect console
   cameras:
     mode: exclude      # exclude: all but these, new ones join. include: only these
     ids: []
-  events: [motion, person, vehicle, animal, package, licensePlate, face, audio, ring]
+  events: [motion, person, vehicle, animal, package, licensePlate, face, audio, ring, access]
+  # "access" is a fingerprint or card at a doorbell
   # add "continuous" for the full footage of cameras that record around the clock
   camera_events: {}    # exceptions for single cameras, for example {<camera id>: [person, vehicle]}
   skip_motion: false   # true: no motion clip if a smart detection that is saved starts at about the same time

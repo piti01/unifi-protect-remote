@@ -29,7 +29,12 @@ const query = (period) => {
   return new URLSearchParams(Object.entries(values).filter(([, v]) => v));
 };
 
-const tags = (clip) => clip.kinds.split(",").map((k) => h("span", { className: "tag", title: kindName(k) }, icon(k), h("span", {}, kindName(k))));
+const tag = (picture, text, title = text) => h("span", { className: "tag", title }, icon(picture), h("span", {}, text));
+const tags = (clip) => [
+  ...clip.kinds.split(",").map((k) => tag(k, kindName(k))),
+  clip.length == null ? "" : tag("short", t("{n} of {total}", { n: duration(clip.length), total: duration(clip.end - clip.start) }),
+    t("The console delivered only a part of this recording.")),
+];
 
 /** Show another console, from its newest recordings on. */
 function choose(id) {

@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS clips (
     next_try REAL NOT NULL DEFAULT 0,
     error TEXT,
     root TEXT,                       -- storage folder that holds the file, which may no longer be the current one
+    length REAL,                     -- seconds of video, only if footage is missing
     UNIQUE (instance, event)
 );
 CREATE INDEX IF NOT EXISTS clips_by_status ON clips (status, start);
@@ -112,7 +113,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        if "root" not in [c["name"] for c in self.db.execute("PRAGMA table_info(clips)")]:  # until 2026-12d
+        columns = [c["name"] for c in self.db.execute("PRAGMA table_info(clips)")]
+        if "length" not in columns:  # until 2026-12i
+            self.db.execute("ALTER TABLE clips ADD COLUMN length REAL")
+        if "root" not in columns:  # until 2026-12d
             self.db.execute("ALTER TABLE clips ADD COLUMN root TEXT")
             self.db.execute("UPDATE clips SET root=? WHERE status='done'", (self.get("storage") or None,))
         self.min_free = 1 << 30
@@ -226,10 +230,10 @@ class Store:
         )
         return next((r for r in rows if r["id"] not in busy), None)
 
-    def done(self, clip: int, root: Path, path: str, size: int) -> None:
+    def done(self, clip: int, root: Path, path: str, size: int, length: float | None = None) -> None:
         self.db.execute(
-            "UPDATE clips SET status='done', root=?, path=?, size=?, error=NULL WHERE id=?",
-            (str(root), path, size, clip),
+            "UPDATE clips SET status='done', root=?, path=?, size=?, length=?, error=NULL WHERE id=?",
+            (str(root), path, size, length, clip),
         )
 
     def failed(self, clip: sqlite3.Row, error: str, max_attempts: int) -> None:

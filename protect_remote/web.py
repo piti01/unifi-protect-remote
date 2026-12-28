@@ -340,7 +340,7 @@ async def clips(request: web.Request) -> web.Response:
         limit = min(MAX_ROWS, max(1, int(request.query.get("limit", 100))))
     except ValueError as err:
         raise BadInput("Invalid offset") from err
-    columns = ("id", "instance", "camera", "camera_name", "kinds", "start", "end", "size")
+    columns = ("id", "instance", "camera", "camera_name", "kinds", "start", "end", "size", "length")
     rows = [{c: r[c] for c in columns} for r in store.clips(query, limit, offset)]
     count, size = store.count(query)
     return web.json_response({"clips": rows, "count": count, "size": size})

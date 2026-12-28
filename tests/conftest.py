@@ -17,6 +17,7 @@ def cert(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
     monkeypatch.setattr(backup, "SETTLE", 0)
+    monkeypatch.setattr(backup, "RECHECK", 0)
     monkeypatch.setattr(protect, "PAGE_PAUSE", 0)
 
 

@@ -26,7 +26,16 @@ def box(kind: bytes, body: bytes = b"") -> bytes:
     return struct.pack("!I4s", len(body) + 8, kind) + body
 
 
-MP4 = box(b"ftyp", b"isom0000") + box(b"mdat", b"v" * 300_000) + box(b"moov", b"m" * 64)
+def mp4(moov: bytes) -> bytes:
+    return box(b"ftyp", b"isom0000") + box(b"mdat", b"v" * 300_000) + box(b"moov", moov)
+
+
+def mp4_of(seconds: float) -> bytes:
+    """A file whose header says how long it is."""
+    return mp4(box(b"mvhd", struct.pack("!5I", 0, 0, 0, 1000, round(seconds * 1000)) + bytes(80)))
+
+
+MP4 = mp4(b"m" * 64)  # does not say how long it is
 
 
 def make_cert(folder: Path) -> tuple[Path, Path, str]:
@@ -51,6 +60,7 @@ class FakeProtect:
         self.cameras = [self.camera("cam1", "Front Door"), self.camera("cam2", "Garage")]
         self.events: list[dict] = []
         self.video = MP4
+        self.lengths: list[float] = []  # seconds of video in the next exports, then `video` again
         self.logins = 0
         self.exports: list[dict] = []
         self.event_queries: list[dict] = []
@@ -128,7 +138,8 @@ class FakeProtect:
                 raise web.HTTPInternalServerError
             if self.export_mode == "html":
                 return web.Response(text="<html>", content_type="text/html")
-            body = self.video[:-20] if self.export_mode == "truncated" else self.video
+            video = mp4_of(self.lengths.pop(0)) if self.lengths else self.video
+            body = video[:-20] if self.export_mode == "truncated" else video
             resp = web.StreamResponse()  # chunked, without a length, like the real one
             await resp.prepare(request)
             await resp.write(body)
@@ -180,7 +191,7 @@ async def demo(video: Path | None, port: int) -> None:
     if video:
         fake.video = video.read_bytes()
     choices = [("motion", ()), ("smartDetectZone", ("person",)), ("smartDetectZone", ("person", "vehicle")),
-               ("ring", ()), ("smartAudioDetect", ("alrmSmoke",))]  # fmt: skip
+               ("ring", ()), ("smartAudioDetect", ("alrmSmoke",)), ("nfcCardScanned", ())]  # fmt: skip
     for _ in range(150):
         kind, smart = random.choice(choices)
         camera, ago = random.choice(["cam1", "cam2", "cam3"]), random.uniform(60, 3 * 86400)

@@ -27,10 +27,10 @@ from .i18n import msg
 
 log = logging.getLogger(__name__)
 API = "/proxy/protect/api/"
-EVENT_TYPES = [
-    "motion", "ring", "smartDetectZone", "smartDetectLine", "smartDetectLoiterZone", "smartAudioDetect",
-]  # fmt: skip
-CORE_EVENT_TYPES = ["motion", "ring", "smartDetectZone", "smartAudioDetect"]
+_CORE = ["motion", "ring", "smartDetectZone", "smartAudioDetect"]
+_ZONES = [*_CORE, "smartDetectLine", "smartDetectLoiterZone"]
+# Older Protect versions reject a request with types they don't know, so it is repeated with fewer.
+EVENT_TYPES = [[*_ZONES, "nfcCardScanned", "fingerprintIdentified"], _ZONES, _CORE]
 PAGE = 100
 PAGE_PAUSE = 0.5  # a long backfill must not monopolise the console's database
 CHUNK = 1 << 20
@@ -137,9 +137,30 @@ def _is_event(data: Any) -> bool:
     )
 
 
-def check_mp4(path: Path) -> None:
-    """Walk the top-level MP4 boxes, so that a truncated or non-video answer never counts as a backup."""
-    size, pos, seen = path.stat().st_size, 0, set()
+def _duration(f: BinaryIO, pos: int, end: int) -> float | None:
+    """Seconds according to the header in the "moov" box between `pos` and `end`, None if it does not say."""
+    for _ in range(16):  # the header is the first box in practice
+        f.seek(pos)
+        head = f.read(40)
+        if pos + 40 > end or len(head) < 40:
+            return None
+        length, kind, version = struct.unpack_from("!I4sB", head)
+        if kind == b"mvhd":
+            scale, units = struct.unpack_from("!IQ" if version else "!II", head, 28 if version else 20)
+            unknown = 2**64 - 1 if version else 2**32 - 1
+            return units / scale if scale and units not in (0, unknown) else None
+        if length < 8:
+            return None
+        pos += length
+    return None
+
+
+def check_mp4(path: Path) -> float | None:
+    """Walk the top-level MP4 boxes, so that a truncated or non-video answer never counts as a backup.
+
+    Returns the seconds of video, or None if the file does not say.
+    """
+    size, pos, seen, seconds = path.stat().st_size, 0, set(), None
     with path.open("rb") as f:
         while pos < size:
             f.seek(pos)
@@ -147,16 +168,20 @@ def check_mp4(path: Path) -> None:
             if len(head) < 8:
                 raise ProtectError("Incomplete video file")
             length, kind = struct.unpack_from("!I4s", head)
+            body = pos + (16 if length == 1 else 8)
             if length == 1 and len(head) == 16:
                 length = struct.unpack_from("!Q", head, 8)[0]
             elif length == 0:  # box extends to the end of the file
                 length = size - pos
             if length < 8 or pos + length > size:
                 raise ProtectError("Incomplete video file")
+            if kind == b"moov":
+                seconds = _duration(f, body, pos + length)
             seen.add(kind)
             pos += length
     if not {b"ftyp", b"moov", b"mdat"} <= seen:
         raise ProtectError("The console did not return a video")
+    return seconds
 
 
 class ProtectClient:
@@ -166,7 +191,7 @@ class ProtectClient:
         self.base = f"https://{host}:{inst.port}"
         self._login_lock = asyncio.Lock()
         self._logged_in = 0.0
-        self._event_types = EVENT_TYPES
+        self._event_types = 0  # which of EVENT_TYPES this console understands
         self._line_free = 0.0  # when the bandwidth limit allows the next chunk
         # unsafe=True: consoles are mostly addressed by IP, for which cookies are refused otherwise.
         self.http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
@@ -256,11 +281,16 @@ class ProtectClient:
         while True:
             params = [("start", cursor), ("end", int(end * 1000)), ("limit", PAGE), ("orderDirection", "ASC")]
             try:
-                page = await self._list("events", params=params + [("types", t) for t in self._event_types])
+                page = await self._list(
+                    "events", params=params + [("types", t) for t in EVENT_TYPES[self._event_types]]
+                )
             except ProtectError as err:
-                if err.status != 400 or self._event_types is CORE_EVENT_TYPES:
+                if err.status != 400 or self._event_types == len(EVENT_TYPES) - 1:
                     raise
-                self._event_types = CORE_EVENT_TYPES  # older Protect versions reject types they don't know
+                left_out = set(EVENT_TYPES[self._event_types])
+                self._event_types += 1
+                left_out -= set(EVENT_TYPES[self._event_types])
+                log.warning("[%s] the console does not know the events %s", self.inst.id, ", ".join(sorted(left_out)))
                 continue
             valid = [e for e in page if _is_event(e)]
             if len(valid) < len(page):
@@ -274,8 +304,11 @@ class ProtectClient:
             cursor = max(e["start"] for e in valid)
             await asyncio.sleep(PAGE_PAUSE)
 
-    async def download(self, camera: str, start: float, end: float, target: Path) -> int:
-        """Stream one clip into `target` and return its size. OSError means our own storage failed."""
+    async def download(self, camera: str, start: float, end: float, target: Path) -> tuple[int, float | None]:
+        """Stream one clip into `target`. Returns its size and, if known, the seconds of video.
+
+        OSError means our own storage failed.
+        """
         params = {"camera": camera, "start": round(start * 1000), "end": round(end * 1000), "channel": 0}
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=180)
         try:
@@ -295,8 +328,7 @@ class ProtectClient:
                 await asyncio.to_thread(file.close)
         finally:
             resp.close()
-        await asyncio.to_thread(check_mp4, target)
-        return size
+        return size, await asyncio.to_thread(check_mp4, target)
 
     async def _throttle(self, size: int) -> None:
         """Keep all parallel downloads together below the bandwidth limit."""

@@ -82,10 +82,10 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | `hosts` | Names under which a reverse proxy publishes the web interface. Addresses and names that exist only in a local network, such as `nas` or `nas.local`, always work. Others are refused, so that no foreign website can pose as this server. |
 | `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
-| `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
+| `events` | Which detections to back up. `access` is a fingerprint or card at a doorbell. Smart detections of a type that this version does not know are backed up as well. |
 | `events: continuous` | Full footage of cameras that record *always*. Off by default: it needs a lot of space and keeps the console busy. |
 | `camera_events` | Other events for single cameras, by camera ID. All others use `events`. |
-| `skip_motion` | Off by default. Protect often lists the same moment twice, as motion and as a person, vehicle or other smart detection. With `true`, the motion is not saved if such a detection starts on the same camera at most `skip_motion_seconds` (3) before or after it. Only detections that are backed up themselves count, doorbell rings do not. If the motion lasts longer than the detection, the rest of it is not saved. |
+| `skip_motion` | Off by default. Protect often lists the same moment twice, as motion and as a person, vehicle or other smart detection. With `true`, the motion is not saved if such a detection starts on the same camera at most `skip_motion_seconds` (3) before or after it. Only detections that are backed up themselves count, doorbell rings, fingerprints and cards do not. If the motion lasts longer than the detection, the rest of it is not saved. |
 | `parallel_downloads` | Downloads at the same time, 2 by default. Set 1 for a console at its limit. |
 | `max_mbit` | Bandwidth limit for all downloads of a console together, 100 Mbit/s by default. 0 is unlimited. |
 | `language` | Language of e-mails, `en` or `de`. The web interface follows the browser and can be switched at the top. |
@@ -142,6 +142,8 @@ Recordings cannot be imported back into Protect. This is an archive, not an imag
 - **One folder per console.** With Docker, every folder has to be mounted in `compose.yaml`, for example
   `- /mnt/office:/office`; with systemd, add it to `ReadWritePaths`. Consoles that share a disk also share its free space.
 - **H.265.** Cameras set to *Enhanced* encoding record H.265, which some browsers cannot play. Downloads still work.
+- **Clips that are too short.** If the console delivers less than the whole event, the part is saved and fetched once more
+  if the event is recent. The list then shows, for example, "0:12 of 0:30".
 - **Clips that fail** are tried 8 times over about two hours. After that, *Status → Try again* repeats them.
 
 ## Development

@@ -104,6 +104,24 @@ def test_a_file_of_an_older_version_is_upgraded(tmp_path):
             config.load(file)
 
 
+def test_a_new_event_is_on_unless_someone_made_a_choice(tmp_path):
+    file = tmp_path / "config.yaml"
+    every = [k for k in config.DEFAULT_KINDS if k != "access"]
+    inst = INSTANCE | {"events": every, "camera_events": {"a": [*every, "continuous"], "b": ["person"], "c": []}}
+    file.write_text(yaml.safe_dump({"version": 2, "instances": [inst, INSTANCE | {"name": "x", "events": ["ring"]}]}))
+    cfg = config.load(file)
+    assert cfg.instances[0].events == config.DEFAULT_KINDS
+    assert cfg.instances[0].camera_events == {"a": [*every, "continuous", "access"], "b": ["person"], "c": []}
+    assert cfg.instances[1].events == ["ring"]
+    cfg.instances[0].events.remove("access")  # switched off after the upgrade
+    config.save(file, cfg)
+    assert config.load(file) == cfg
+    for broken in ("{events: 5}", "{camera_events: 5}", "{camera_events: {a: 5}}", "{events: [[]]}"):
+        file.write_text(f"version: 2\ninstances: [{broken}]")
+        with pytest.raises(ConfigError):
+            config.load(file)
+
+
 def test_health_check_uses_the_configured_address():
     assert address(config.Config()) == "http://127.0.0.1:8080/healthz"
     assert address(config.Config(host="::", port=99)) == "http://[::1]:99/healthz"

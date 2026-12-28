@@ -6,7 +6,7 @@ import zlib
 
 import pytest
 from conftest import until
-from fake_protect import MP4
+from fake_protect import MP4, box, mp4, mp4_of
 
 from protect_remote import backup, protect
 from protect_remote.backup import Worker, kinds_of, wants
@@ -129,6 +129,79 @@ def test_old_protect_version_without_new_event_types(console, archive):
         fake.known_types = {"motion", "ring", "smartDetectZone", "smartAudioDetect"}
         fake.add_event()
         assert await synced(inst, archive) == 1
+        fake.known_types |= {"smartDetectLine", "smartDetectLoiterZone"}  # not that old: only cards are unknown
+        fake.add_event(kind="smartDetectLine", smart=["person"])
+        assert await synced(inst, archive) == 1
+
+    console(test)
+
+
+def test_fingerprints_and_cards(console, archive):
+    async def test(fake, inst):
+        fake.add_event(kind="nfcCardScanned", length=0)
+        fake.add_event(kind="fingerprintIdentified", length=0, ago=90)
+        assert await synced(inst, archive) == 2
+        clips = archive.db.execute("SELECT kinds, end - start AS length FROM clips").fetchall()
+        assert {(c["kinds"], round(c["length"])) for c in clips} == {("access", 10)}
+        inst.events.remove("access")
+        archive.drop_pending("home")
+        assert await synced(inst, archive) == 0
+
+    console(test)
+
+
+@pytest.mark.parametrize(
+    "ago, lengths, exports, saved",
+    [
+        (60, [28], 1, None),  # cut at a key frame
+        (60, [8, 30], 2, None),  # the console was still writing it
+        (60, [8, 12], 2, 12),
+        (60, [8, 3], 2, 8),  # the longer one stays
+        (9000, [8], 1, 8),  # will not get longer any more
+    ],
+)
+def test_a_short_clip_is_saved_and_fetched_once_more(console, archive, ago, lengths, exports, saved):
+    async def test(fake, inst):
+        fake.lengths = list(lengths)
+        fake.add_event(ago=ago, length=30)
+
+        async def body(worker):
+            await until(lambda: len(fake.exports) == exports and not worker.current)
+            await asyncio.sleep(0.2)
+
+        await with_worker(inst, archive, body)
+        clip = archive.clips({})[0]
+        assert (len(fake.exports), clip["length"]) == (exports, saved)
+        assert protect.check_mp4(archive.locate(clip)) == (saved or lengths[-1])
+        assert not list(archive.root.rglob("*.part"))
+
+    console(test)
+
+
+@pytest.mark.parametrize("problem", ["error", "deleted"])
+def test_the_second_attempt_never_harms(console, archive, monkeypatch, problem):
+    """A failure keeps the short clip, and one that someone deleted meanwhile does not come back."""
+    monkeypatch.setattr(backup, "RECHECK", 0.5)
+
+    async def test(fake, inst):
+        fake.lengths = [8, 30]
+        fake.add_event(length=30)
+
+        async def body(worker):
+            await until(lambda: done(archive))
+            if problem == "error":
+                fake.export_mode = "error"
+            else:
+                await archive.delete(archive.clips({}), ["home"])
+            await until(lambda: len(fake.exports) == 2 and not worker.current)
+
+        await with_worker(inst, archive, body)
+        files = list(archive.root.rglob("*.mp4"))
+        if problem == "error":
+            assert archive.clips({})[0]["length"] == 8
+            assert protect.check_mp4(files[0]) == 8
+        else:
+            assert not files and not archive.clips({})
 
     console(test)
 
@@ -271,6 +344,7 @@ def test_kinds():
     assert event("smartDetectZone", "vehicle", "person") == ["person", "vehicle"]
     assert event("smartAudioDetect", "alrmSmoke") == ["audio"]
     assert event("smartDetectLine") == ["smart"]
+    assert event("nfcCardScanned") == event("fingerprintIdentified") == ["access"]
     assert wants(["person"], ["person", "vehicle"])
     assert not wants(["person"], ["vehicle"])
     assert wants(["person"], ["drone"])  # unknown detections are never dropped silently
@@ -443,7 +517,18 @@ def test_reconnect_does_not_wait_for_the_next_attempt(console, archive):
 def test_mp4_check(tmp_path):
     file = tmp_path / "x.mp4"
     file.write_bytes(MP4)
-    protect.check_mp4(file)
+    assert protect.check_mp4(file) is None
+    file.write_bytes(mp4_of(12.5))
+    assert protect.check_mp4(file) == 12.5
+    long = struct.pack("!IQQIQ", 1 << 24, 0, 0, 1000, 7000) + bytes(80)  # version 1 has 64-bit times
+    file.write_bytes(mp4(box(b"free", bytes(40)) + box(b"mvhd", long)))
+    assert protect.check_mp4(file) == 7
+    # Nonsense, or a header that does not know: never an error, and never "too short".
+    header = lambda scale, units: box(b"mvhd", struct.pack("!5I", 0, 0, 0, scale, units) + bytes(80))  # noqa: E731
+    for moov in (header(0, 5), header(1000, 0), header(1000, 2**32 - 1), b"", bytes(100), box(b"mvhd"),
+                 b"\xff" * 100, box(b"free") * 50):  # fmt: skip
+        file.write_bytes(mp4(moov))
+        assert protect.check_mp4(file) is None
     for bad in (b"", MP4[:1000], b"<html>nope</html>"):
         file.write_bytes(bad)
         with pytest.raises(ProtectError):

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fingerprints and cards at a doorbell are backed up, as the event `access`. It is switched on if all events were
+  backed up before, otherwise choose it in the settings.
+- Recordings that are shorter than their event are noticed: recent ones are fetched once more, and the list shows how much
+  is there.
+- Older versions of Protect no longer lose line crossings because they do not know newer events.
+
 ## 2026-12i
 
 - The player is as wide as the video, without black bars at its sides.

@@ -24,12 +24,17 @@ DAY = 86400
 CONTINUOUS = 600  # 24/7 footage is fetched in slices of this length
 MIN_CLIP = 10  # doorbell rings last one second, which is of no use as a video
 MAX_ATTEMPTS = 8
+SHORT = 5  # seconds that may be missing: consoles cut clips at key frames, which are up to this far apart
+FRESH = 300  # a clip that ended less than this ago may be short because the console was still writing it
+RECHECK = 30  # seconds until such a clip is fetched once more
 
 
 def kinds_of(event: dict) -> list[str]:
     """Map a Protect event to our event kinds."""
     if event["type"] in ("motion", "ring"):
         return [event["type"]]
+    if event["type"] in ("nfcCardScanned", "fingerprintIdentified"):
+        return ["access"]
     if event["type"] == "smartAudioDetect":
         return ["audio"]
     found = {"audio" if t.startswith("alrm") else re.sub(r"[^A-Za-z]", "", t)
@@ -175,8 +180,8 @@ class Worker:
                 start, end = event["start"] / 1000, (event.get("end") or 0) / 1000
                 kinds = kinds_of(event)
                 wanted_here = wants(wanted.get(camera["id"], ()), kinds)
-                # Only a detection that is saved itself can stand in for the motion. A ring cannot: it is too short.
-                if inst.skip_motion and wanted_here and kinds not in (["motion"], ["ring"]):
+                # Only a detection that is saved itself can stand in for the motion. A ring or card is too short.
+                if inst.skip_motion and wanted_here and kinds not in (["motion"], ["ring"], ["access"]):
                     detections.setdefault(camera["id"], []).append((event["start"], bool(end)))
                 if not end:
                     running = min(running, start)
@@ -290,15 +295,45 @@ class Worker:
         await asyncio.to_thread(self.store.check_storage, root)
         path = self.store.clip_path(clip)
         final: Path = root / path
+        size, length = await self._fetch(clip, final)
+        self.store.done(clip["id"], root, path, size, length)
+        log.info("[%s] saved %s (%.1f MB)", self.inst.id, path, size / 1e6)
+        if length is None:
+            return
+        # Part of the footage is missing. What there is has been saved, so that nothing gets lost while we wait.
+        if time.time() - clip["end"] < FRESH:
+            await asyncio.sleep(RECHECK)
+            await asyncio.to_thread(self.store.check_storage, root)
+            try:
+                if longer := await self._fetch(clip, final, length):
+                    size, length = longer
+                    self.store.done(clip["id"], root, path, size, length)
+            except ProtectError as err:
+                log.warning("[%s] clip %s: %s", self.inst.id, clip["event"], err)
+        if length is not None:
+            wanted = clip["end"] - clip["start"]
+            log.warning("[%s] %s has only %.0f of %.0f seconds", self.inst.id, path, length, wanted)
+
+    async def _fetch(self, clip, final: Path, longer_than: float | None = None) -> tuple[int, float | None] | None:
+        """Save a clip. Returns its size and, only if footage is missing, the seconds of video.
+
+        With `longer_than`, the clip is there already. It is replaced only by a longer one, otherwise returns None.
+        """
         part = final.with_suffix(".part")
         try:
-            size = await self.client.download(clip["camera"], clip["start"], clip["end"], part)
+            size, length = await self.client.download(clip["camera"], clip["start"], clip["end"], part)
+            if length is not None and length >= clip["end"] - clip["start"] - SHORT:
+                length = None
+            if longer_than is not None:
+                gone = not self.store.file(clip["id"])  # someone deleted it meanwhile
+                if gone or (length is not None and length <= longer_than):
+                    await asyncio.to_thread(part.unlink, missing_ok=True)
+                    return None
             await asyncio.to_thread(_commit, part, final)
+            return size, length
         except BaseException:
             await asyncio.to_thread(part.unlink, missing_ok=True)
             raise
-        self.store.done(clip["id"], root, path, size)
-        log.info("[%s] saved %s (%.1f MB)", self.inst.id, path, size / 1e6)
 
 
 def _duplicate(start: int, detections: list[tuple[int, bool]], window: int, now: float) -> bool | None:
