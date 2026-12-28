@@ -93,6 +93,7 @@ class Config:
     storage: str = ""
     language: str = "en"  # of e-mails; the web interface follows the browser
     smtp: Smtp = field(default_factory=Smtp)
+    favorite: str = ""  # id of the console that the web interface shows first
     instances: list[Instance] = field(default_factory=list)
 
     @property
@@ -188,11 +189,15 @@ def parse(data: Any) -> Config:
         if bad := set(inst.alerts.send) - set(ALERT_KINDS):
             raise ConfigError(f"{label}: unknown alerts {', '.join(sorted(bad))}")
         inst.alerts.low_space_percent = min(100, inst.alerts.low_space_percent)
-        # Protects the console from a typo such as poll_seconds: 0.
         # A long time would drop motion that has nothing to do with the detection.
         inst.skip_motion_seconds = min(60, inst.skip_motion_seconds)
+        # Protects the console from a typo such as poll_seconds: 0.
         inst.poll_seconds = max(15, int(inst.poll_seconds))
         inst.parallel_downloads = min(16, max(1, int(inst.parallel_downloads)))
+    # There is always exactly one favorite. The first console becomes it and stays it when others are added.
+    cfg.favorite = slug(cfg.favorite)
+    if cfg.favorite not in seen:
+        cfg.favorite = cfg.instances[0].id if cfg.instances else ""
     return cfg
 
 

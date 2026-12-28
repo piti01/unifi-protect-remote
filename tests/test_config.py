@@ -72,6 +72,14 @@ def test_names_must_be_unique():
         config.parse({"instances": [INSTANCE, INSTANCE]})
 
 
+def test_there_is_always_one_favorite():
+    home, office = INSTANCE | {"name": "Home"}, INSTANCE | {"name": "Office"}
+    assert config.parse({}).favorite == ""
+    assert config.parse({"instances": [home, office]}).favorite == "home"
+    assert config.parse({"instances": [home, office], "favorite": "office"}).favorite == "office"
+    assert config.parse({"instances": [home], "favorite": "office"}).favorite == "home"
+
+
 def test_folder_names_stay_readable():
     assert config.slug("Büro Süd / Straße") == "buero-sued-strasse"
     assert config.slug("Bu\u0308ro") == "buero"  # as macOS writes it

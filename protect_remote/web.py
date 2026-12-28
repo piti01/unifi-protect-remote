@@ -103,7 +103,8 @@ async def session(request: web.Request) -> web.Response:
 async def status(request: web.Request) -> web.Response:
     service = request.app[SERVICE]
     store, out = service.store, []
-    for inst in service.config.instances:
+    favorite = service.config.favorite
+    for inst in sorted(service.config.instances, key=lambda i: i.id != favorite):
         worker = service.workers.get(inst.id)
         out.append(
             {
@@ -129,7 +130,8 @@ async def status(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "setup": service.config.needs_setup,
-            "instances": out,
+            "instances": out,  # the favorite comes first
+            "favorite": favorite,
             "disk": disk,
             "mail_error": tr(request, store.get("mail_error")),
             "archive": store.archived_cameras(),
@@ -171,6 +173,11 @@ async def _connect(app: web.Application, inst: conf.Instance) -> list[dict[str, 
 
 def _instance(service: Service, key: Any) -> conf.Instance | None:
     return next((i for i in service.config.instances if i.id == key), None)
+
+
+async def _set_instances(service: Service, instances: list[conf.Instance]) -> None:
+    """Parsing again checks the names and finds a new favorite when the old one is gone."""
+    await service.apply(conf.parse(asdict(replace(service.config, instances=instances))))
 
 
 @routes.get("/api/config")
@@ -221,8 +228,7 @@ async def add_instance(request: web.Request) -> web.Response:
     inst = conf.parse({"instances": [data]}).instances[0]
     conf.parse({"instances": [asdict(i) for i in [*service.config.instances, inst]]})  # is the name still free?
     cameras = await _connect(request.app, inst)
-    instances = [asdict(i) for i in [*service.config.instances, inst]]  # may have changed while connecting
-    await service.apply(replace(service.config, instances=conf.parse({"instances": instances}).instances))
+    await _set_instances(service, [*service.config.instances, inst])  # may have changed while connecting
     service.store.set_cameras(inst.id, cameras)
     return web.json_response({"id": inst.id, "cameras": len(cameras)})
 
@@ -233,7 +239,7 @@ async def delete_instance(request: web.Request) -> web.Response:
     service, key = request.app[SERVICE], request.match_info["instance"]
     if not _instance(service, key):
         raise web.HTTPNotFound
-    await service.apply(replace(service.config, instances=[i for i in service.config.instances if i.id != key]))
+    await _set_instances(service, [i for i in service.config.instances if i.id != key])
     return web.json_response({"ok": True})
 
 

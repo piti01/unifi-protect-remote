@@ -228,12 +228,32 @@ export async function settingsPage(main, opened = null) {
     h("button", { className: "primary", onclick: save }, t("Save")), h("button", { onclick: discard }, t("Discard")));
   const update = () => (bar.hidden = !dirty());
 
+  const stars = [];
+  const drawStars = () => stars.forEach((draw) => draw());
+  /** The star of a console. Exactly one is on, so it is changed by choosing another one. */
+  const star = (inst) => {
+    const text = h("span", {}, t("Favorite"));
+    const button = h("button", { type: "button", className: "star", title: t("The favorite is shown first under Recordings and Status."),
+      ariaLabel: t("{name} is the favorite", { name: inst.name }),
+      onclick: (e) => { e.preventDefault(); cfg.favorite = inst.id; drawStars(); } }, icon("star"), text);
+    stars.push(() => {
+      const on = cfg.favorite === inst.id;
+      button.classList.toggle("on", on);
+      button.ariaPressed = String(on);
+      text.hidden = !on;
+    });
+    return button;
+  };
+
   const card = (inst) => {
     const connection = connectionForm(inst);
     const remove = act(async () => {
       if (!confirm(t("Remove {name}? The backup stops at once. Its recordings are kept.", { name: inst.name }))) return;
       await api("instances/" + inst.id, "DELETE");
-      for (const c of [cfg, saved]) c.instances = c.instances.filter((i) => i.id !== inst.id);
+      for (const c of [cfg, saved]) {
+        c.instances = c.instances.filter((i) => i.id !== inst.id);
+        if (c.favorite === inst.id) c.favorite = c.instances[0]?.id || ""; // as the server does
+      }
       toast(t("{name} was removed. Its recordings are kept.", { name: inst.name }));
       await settingsPage(main);
     });
@@ -254,7 +274,7 @@ export async function settingsPage(main, opened = null) {
     show(current);
     const box = h("details", { className: "card console", open: opened?.includes(inst.id) ?? cfg.instances.length === 1 },
       h("summary", {}, onOff(inst.enabled, (on) => (inst.enabled = on), t("Backup of {name} is active", { name: inst.name })),
-        h("strong", { className: "name" }, inst.name), h("span", { className: "muted" }, inst.host)),
+        h("strong", { className: "name" }, inst.name), h("span", { className: "muted" }, inst.host), star(inst)),
       segments(Object.entries(parts).map(([key, [title]]) => [key, title]), current, show), panel);
     box.dataset.id = inst.id;
     return box;
@@ -277,6 +297,7 @@ export async function settingsPage(main, opened = null) {
       const fresh = (await api("config")).instances.find((i) => i.id === id);
       cfg.instances.push(fresh);
       saved.instances.push(structuredClone(fresh));
+      for (const c of [cfg, saved]) c.favorite ||= id;
       await settingsPage(main, [id]);
       main.querySelector(`[data-id="${id}"]`).scrollIntoView({ block: "start" });
     });
@@ -293,6 +314,7 @@ export async function settingsPage(main, opened = null) {
     h("section", { className: "card" }, h("h2", {}, t("Storage")), storageForm(cfg)),
     h("section", { className: "card" }, h("h2", {}, t("E-mail account")), smtpForm(cfg)), bar);
   main.replaceChildren(page);
+  drawStars();
   update();
 }
 

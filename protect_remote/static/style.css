@@ -66,7 +66,20 @@ input.switch:checked::after { left: 17px; }
 .segments button:hover { color: var(--text); }
 .segments button.on { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / .14); }
 #language button { padding: .15rem .5rem; }
-.consoles { margin-bottom: 1rem; }
+.consoles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+.consoles button { justify-content: start; gap: .75rem; padding: .7rem .9rem; border-radius: 12px; text-align: left; box-shadow: var(--shadow); }
+.consoles .icon { width: 22px; height: 22px; color: var(--muted); }
+.consoles strong, .consoles small { display: block; overflow: hidden; text-overflow: ellipsis; }
+.consoles small { color: var(--muted); font-size: .8rem; font-weight: 400; }
+.consoles button.on { background: var(--tint); border-color: var(--accent); }
+.consoles button.on > .icon, .consoles button.on strong { color: var(--accent); }
+.star { display: inline-flex; color: var(--muted); }
+.star .icon { width: 18px; height: 18px; fill: none; }
+.star.on, .consoles .star .icon { color: var(--warn); }
+.star.on .icon { fill: currentColor; }
+button.star { border: 0; background: none; min-height: 32px; padding: .3rem .5rem; font-size: .85rem; }
+button.star:hover { background: var(--soft); }
+button.star.on { cursor: default; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1.25rem; margin-bottom: 1rem; box-shadow: var(--shadow); }
 .row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
@@ -117,6 +130,8 @@ summary::after { content: ""; width: 7px; height: 7px; margin: 0 4px 0 auto; bor
 details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px); }
 summary .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .console { scroll-margin-top: 74px; }
+.console > summary .star { margin-left: auto; }
+.console > summary::after { margin-left: 0; }
 .console > summary .name { font-size: 1.05rem; }
 .console > .segments { display: flex; justify-content: center; width: fit-content; margin: 0 auto; }
 .console[open] > summary { margin-bottom: .9rem; }
@@ -208,6 +223,7 @@ dialog .note { margin: 0 1rem 1rem; }
   #language button { padding: .1rem .35rem; }
   main { padding: 1rem .75rem 2rem; }
   .card { padding: 1rem; }
+  .consoles { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); } .consoles button { gap: .5rem; padding: .6rem .7rem; }
   .clip { grid-template-columns: auto 6.8rem minmax(0, 1fr) auto auto; gap: .6rem; padding: .55rem .75rem; }
   .clip .num, .tag span { display: none; } .tag { padding: .2rem; }
   .period .hint { display: none; }

@@ -5,6 +5,7 @@ const DAY = 86400;
 const STEPS = [900, 3600, 3 * 3600, 6 * 3600, 12 * 3600, DAY, 2 * DAY, 7 * DAY, 28 * DAY]; // seconds per cell
 const MAX_CELLS = 170;
 
+let favorite = null; // the favorite when the page was last shown
 const filter = { instance: "", camera: "", kind: "" };
 const view = { days: 7, end: 0 }; // visible part of the timeline: whole days, 0 days is everything, end 0 is today
 let range = null; // period chosen on the timeline, or null for the whole visible part
@@ -13,6 +14,7 @@ let clips = [];
 let total = { count: 0, size: 0 };
 let generation = 0;
 let reload = () => {};
+let recount = () => {};
 let saved = 0; // recordings of this console when the page was last loaded
 
 const midnight = (s, days = 0) => { const d = new Date(s * 1000); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime() / 1000; };
@@ -21,6 +23,33 @@ const query = (period) => {
   const values = { ...filter, since: period?.from, until: period?.to };
   return new URLSearchParams(Object.entries(values).filter(([, v]) => v));
 };
+
+/** Show another console, from its newest recordings on. */
+function choose(id) {
+  Object.assign(filter, { instance: id, camera: "" });
+  view.end = 0;
+  range = null;
+  selected.clear();
+}
+
+/** One button per console with its name and number of recordings. Hidden when there is nothing to choose. */
+function consolePicker(consoles, status, onpick) {
+  const counts = {};
+  const buttons = consoles.map(({ id, name, removed }) => h("button", { type: "button", title: name,
+    onclick: () => { if (id !== filter.instance) { choose(id); draw(); onpick(); } } },
+    icon("console"),
+    h("span", { className: "grow" }, h("strong", {}, name), (counts[id] = h("small", {}, removed ? t("Removed") : ""))),
+    id === status.favorite && h("span", { className: "star on", title: t("Favorite") }, icon("star"))));
+  const draw = () => buttons.forEach((button, i) => {
+    const on = consoles[i].id === filter.instance;
+    button.classList.toggle("on", on);
+    button.ariaPressed = String(on);
+  });
+  recount = ({ instances }) => instances.forEach((i) => { if (counts[i.id]) counts[i.id].textContent = recordings(i.clips.done?.count || 0); });
+  draw();
+  recount(status);
+  return h("div", { className: "consoles", role: "group", ariaLabel: t("Console"), hidden: consoles.length < 2 }, buttons);
+}
 
 /** Cells coloured by the number of recordings. Drag over them to choose a period, or enter it below. */
 function timeline(onchange) {
@@ -155,10 +184,12 @@ function timeline(onchange) {
 
 export async function recordingsPage(main) {
   const status = await api("status");
-  const names = Object.fromEntries(status.instances.map((i) => [i.id, i.name]));
   const archived = [...new Set(status.archive.map((c) => c.instance))];
-  const consoles = [...Object.keys(names), ...archived.filter((id) => !names[id])];
-  if (!consoles.includes(filter.instance)) Object.assign(filter, { instance: consoles[0] || "", camera: "" });
+  const consoles = [...status.instances, ...archived.filter((id) => !status.instances.some((i) => i.id === id))
+    .map((id) => ({ id, name: id, removed: true }))];
+  // Start with the favorite, also after it was changed. Otherwise stay where the user was.
+  if (favorite !== status.favorite || !consoles.some((c) => c.id === filter.instance)) choose(consoles[0]?.id || "");
+  favorite = status.favorite;
 
   const list = h("div", { className: "list" });
   const more = h("button", { hidden: true, onclick: act(() => load(true)) }, t("Load more"));
@@ -238,19 +269,10 @@ export async function recordingsPage(main) {
   }
 
   main.replaceChildren(
-    consoles.length > 1 ? segments(consoles.map((id) => [id, names[id] || t("{name} (removed)", { name: id })]), filter.instance, (id) => {
-      Object.assign(filter, { instance: id, camera: "" });
-      view.end = 0;
-      range = null;
-      selected.clear();
-      drawBar();
-      fillCameras();
-      refresh();
-    }) : "",
+    consolePicker(consoles, status, () => { drawBar(); fillCameras(); refresh(); }),
     line.node,
     h("div", { className: "row filters" }, cameraSelect, kindSelect, summary),
     list, h("div", { className: "actions" }, more), bar);
-  main.firstElementChild.classList.toggle("consoles", consoles.length > 1);
   fillCameras();
   drawBar();
   reload = refresh;
@@ -262,6 +284,7 @@ const savedBy = (status) => status.instances.find((i) => i.id === filter.instanc
 
 /** Called regularly. Shows new recordings, but never while someone is reading, choosing or watching. */
 export function recordingsTick(status) {
+  recount(status);
   if (savedBy(status) === saved || scrollY > 100 || player.open || selected.size || range || view.end) return;
   if (document.activeElement?.matches("input, select")) return;
   saved = savedBy(status);

@@ -71,13 +71,14 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 
 | Setting | Meaning |
 | --- | --- |
+| `favorite` | ID of the console that the web interface shows first. The first console is the favorite until you click the star of another one in the settings. |
 | `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
 | `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
 | `events: continuous` | Full footage of cameras that record *always*. Off by default: it needs a lot of space and keeps the console busy. |
 | `camera_events` | Other events for single cameras, by camera ID. All others use `events`. |
-| `parallel_downloads` | Downloads at the same time, 2 by default. Set 1 for a console at its limit. |
 | `skip_motion` | Off by default. Protect often lists the same moment twice, as motion and as a person, vehicle or other smart detection. With `true`, the motion is not saved if such a detection starts on the same camera at most `skip_motion_seconds` (3) before or after it. Only detections that are backed up themselves count, doorbell rings do not. If the motion lasts longer than the detection, the rest of it is not saved. |
+| `parallel_downloads` | Downloads at the same time, 2 by default. Set 1 for a console at its limit. |
 | `max_mbit` | Bandwidth limit for all downloads of a console together, 100 Mbit/s by default. 0 is unlimited. |
 | `language` | Language of e-mails, `en` or `de`. The web interface follows the browser and can be switched at the top. |
 | `backfill_days` | How far back existing recordings are fetched. |

@@ -238,6 +238,26 @@ def test_delete_a_console_while_it_downloads(site, tmp_path):
     site(test)
 
 
+def test_favorite_console(site):
+    async def test(client, fake, form):
+        async def shown():
+            status = await call(client, "GET", "/api/status")
+            return status["favorite"], [i["id"] for i in status["instances"]]
+
+        await set_up(client, fake, form, events=0)
+        assert await shown() == ("home", ["home"])
+        await call(client, "POST", "/api/instances", form["instances"][0] | {"name": "Office"})
+        assert await shown() == ("home", ["home", "office"])  # a new console does not take over
+        cfg = await call(client, "GET", "/api/config")
+        await call(client, "PUT", "/api/config", cfg | {"favorite": "office"})
+        assert await shown() == ("office", ["office", "home"])
+        await call(client, "DELETE", "/api/instances/office", {})
+        assert await shown() == ("home", ["home"])
+        assert (await call(client, "GET", "/api/config"))["favorite"] == "home"
+
+    site(test)
+
+
 def test_timeline(site):
     async def test(client, fake, form):
         await set_up(client, fake, form)  # one, two and three hours ago
