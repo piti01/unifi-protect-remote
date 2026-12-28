@@ -1,8 +1,8 @@
 services:
   protect-remote:
-    # Built from this folder. Releases are also published to ghcr.io, see the README.
-    image: unifi-protect-remote
-    build: .
+    # The latest release. Replace "latest" with a version such as 2026-12 to decide about updates yourself.
+    image: ghcr.io/piti01/unifi-protect-remote:latest
+    build: .                 # used if the image cannot be pulled, or with: docker compose up -d --build
     restart: unless-stopped
     user: "1000:1000"        # must be able to write to both folders below
     environment:

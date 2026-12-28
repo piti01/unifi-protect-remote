@@ -19,16 +19,18 @@ broken, stolen, hacked or burnt, its footage is still there.
 ### Docker
 
 ```bash
-git clone <this repository> && cd unifi-protect-remote
+git clone https://github.com/piti01/unifi-protect-remote.git && cd unifi-protect-remote
 mkdir -p config backup && sudo chown 1000:1000 config backup
-docker compose up -d --build
+docker compose up -d
 ```
 
 Open `http://<server>:8080`. The setup assistant does the rest. Set your time zone in `compose.yaml`; it is used in
 file names. To store recordings on a NAS, mount the share on the host and replace `./backup` with its path. Keep
 `config` on a local disk, because it contains an SQLite file.
 
-Releases are also published as `ghcr.io/<owner>/unifi-protect-remote:<version>`.
+This uses the image of the latest release, `ghcr.io/piti01/unifi-protect-remote:latest`, for amd64 and arm64. To
+update, run `docker compose pull && docker compose up -d`. While the repository or its package is private, run
+`docker login ghcr.io` first, with a personal access token that has the `read:packages` scope.
 
 ### Without Docker
 
