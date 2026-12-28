@@ -205,6 +205,9 @@ const ownStorage = (inst, cfg) => field(inst, "storage", t("Folder for recording
 const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "storage", t("Folder for recordings"), { placeholder: "/backup",
   hint: t("Absolute path on this server: a local disk or an SMB/NFS share that is already mounted") }));
 
+const zipForm = (cfg) => h("div", { className: "fields" }, field(cfg, "zip_max_gb", t("Largest ZIP file"), { type: "number", unit: "GB",
+  hint: t("0 is unlimited. The file needs this much space next to the settings of this server, until it is downloaded.") }));
+
 // --- settings page ---
 
 /** Number and size of the recordings of a console or of one camera. */
@@ -354,6 +357,7 @@ export async function settingsPage(main, opened = null) {
     h("h1", {}, t("Settings")), cfg.instances.map(card), adding,
     h("section", { className: "card" }, h("h2", {}, t("Default storage")),
       h("p", { className: "muted" }, t("For all consoles without a folder of their own.")), storageForm(cfg)),
+    h("section", { className: "card" }, h("h2", {}, t("Download recordings")), zipForm(cfg)),
     h("section", { className: "card" }, h("h2", {}, t("E-mail account")), smtpForm(cfg)), bar);
   main.replaceChildren(page);
   drawStars();

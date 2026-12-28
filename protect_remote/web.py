@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets
 import smtplib
-import zipfile
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+import time
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,8 @@ from . import config as conf
 from .i18n import translate
 from .protect import CertificateChanged, ProtectClient, ProtectError, fetch_fingerprint
 from .service import Service
-from .store import StorageError, Store
+from .store import StorageError
+from .zips import Zip, Zips
 
 log = logging.getLogger(__name__)
 SERVICE = web.AppKey("service", Service)
@@ -29,19 +30,7 @@ CHECKED = web.AppKey("checked", set)  # connections that worked, so that saving 
 routes = web.RouteTableDef()
 
 
-@dataclass
-class Zip:
-    """A ZIP file that is put together while the browser downloads it."""
-
-    ids: list[int]
-    name: str
-    total: int  # bytes
-    done: int = 0
-    state: str = "waiting"  # waiting, running, done, failed
-    run: int = 0  # some phones ask twice, only the last request counts
-
-
-ZIPS = web.AppKey("zips", dict[str, Zip])
+ZIPS = web.AppKey("zips", Zips)
 
 
 class BadInput(Exception):
@@ -380,40 +369,18 @@ async def video(request: web.Request) -> web.FileResponse:
     return web.FileResponse(file, chunk_size=1 << 18, headers=headers)
 
 
-class _Buffer:
-    """Write-only target for zipfile that hands the bytes on in pieces."""
-
-    def __init__(self) -> None:
-        self.data = bytearray()
-
-    def write(self, data: bytes) -> int:
-        self.data += data
-        return len(data)
-
-    def flush(self) -> None:
-        pass
-
-    def take(self) -> bytes:
-        data, self.data = bytes(self.data), bytearray()
-        return data
-
-
 @routes.post("/api/zip")
 async def new_zip(request: web.Request) -> web.Response:
-    """Choose what goes into a ZIP file. It is made when the browser fetches it, without a temporary file."""
-    zips, ids = request.app[ZIPS], _ids(await _json(request))
-    count, size = request.app[SERVICE].store.count({"ids": ids})
-    if not count:
+    """Start to put chosen recordings into a ZIP file. Ask for its progress, then download or delete it."""
+    service, ids = request.app[SERVICE], _ids(await _json(request))
+    if not (rows := service.store.clips({"ids": ids})):
         raise BadInput("No recordings selected")
-    while len(zips) >= 20:
-        del zips[next(iter(zips))]
-    key = secrets.token_hex(8)
-    zips[key] = Zip(ids, f"recordings-{datetime.now():%Y%m%d-%H%M%S}.zip", size)
-    return web.json_response({"id": key})
+    job = await request.app[ZIPS].create(secrets.token_hex(8), rows, service.store.locate, service.config.zip_max_gb)
+    return web.json_response({"id": job.id})
 
 
 def _zip(request: web.Request) -> Zip:
-    if job := request.app[ZIPS].get(request.match_info["id"]):
+    if job := request.app[ZIPS].jobs.get(request.match_info["id"]):
         return job
     raise web.HTTPNotFound
 
@@ -421,64 +388,66 @@ def _zip(request: web.Request) -> Zip:
 @routes.get("/api/zip/{id}/progress")
 async def zip_progress(request: web.Request) -> web.Response:
     job = _zip(request)
-    return web.json_response({"state": job.state, "done": job.done, "total": job.total})
+    if job.state == "building":  # afterwards only a download keeps it, not a forgotten page
+        job.seen = time.monotonic()
+    return web.json_response(
+        {"state": job.state, "done": job.done, "total": job.total, "error": tr(request, job.error)}
+    )
+
+
+@routes.delete("/api/zip/{id}")
+async def delete_zip(request: web.Request) -> web.Response:
+    request.app[ZIPS].drop(_zip(request))
+    return web.json_response({"ok": True})
 
 
 @routes.get("/api/zip/{id}")
 async def download_zip(request: web.Request) -> web.StreamResponse:
     job = _zip(request)
-    resp = web.StreamResponse(
-        headers={"Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{job.name}"'}
-    )
+    if job.state in ("building", "failed"):
+        raise web.HTTPNotFound
+    size = os.fstat(job.file.fileno()).st_size
+    resp = web.StreamResponse(headers={
+        "Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{job.name}"',
+        "Content-Length": str(size), "Cache-Control": "no-store",
+    })  # fmt: skip
     job.run += 1
-    mine = job.run
-    job.state, job.done = "running", 0
-    result = "failed"
+    mine, position = job.run, 0
+    job.busy += 1
+    job.transports.add(request.transport)
+    job.state, job.done, job.total = "sending", 0, size
     try:
         await resp.prepare(request)
-        await _write_zip(request.app[SERVICE].store, job, mine, resp)
-        result = "done"
+        while position < size and not job.stop.is_set():
+            data = await asyncio.to_thread(os.pread, job.file.fileno(), 1 << 20, position)
+            await resp.write(data)
+            position += len(data)
+            job.seen = time.monotonic()
+            if job.run == mine:
+                job.done = position
+        await resp.write_eof()
     except ConnectionResetError:
-        log.info("ZIP download cancelled by the browser")
+        log.info("ZIP download cancelled")
     finally:
+        job.transports.discard(request.transport)
         if job.run == mine:
-            job.state = result
+            job.state = "sent" if position == size else "ready"
+        job.busy -= 1
+        job.release()
     return resp
-
-
-async def _write_zip(store: Store, job: Zip, mine: int, resp: web.StreamResponse) -> None:
-    buffer, missing = _Buffer(), []
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:  # video does not compress
-        for row in store.clips({"ids": job.ids}):
-            try:
-                source = await asyncio.to_thread(store.locate(row).open, "rb")
-            except OSError:
-                missing.append(row["path"])
-                continue
-            with source:
-                info = zipfile.ZipInfo(row["path"], datetime.fromtimestamp(row["start"]).timetuple()[:6])
-                with archive.open(info, "w", force_zip64=True) as entry:
-                    while chunk := await asyncio.to_thread(source.read, 1 << 20):
-                        entry.write(chunk)
-                        await resp.write(buffer.take())
-                        if job.run == mine:
-                            job.done += len(chunk)
-        if missing:
-            archive.writestr("MISSING.txt", "Not found in the storage folder:\n" + "\n".join(missing))
-    await resp.write(buffer.take())
-    await resp.write_eof()
 
 
 def create_app(service: Service) -> web.Application:
     app = web.Application(middlewares=[errors, auth.middleware], client_max_size=1 << 22)
     app[SERVICE] = service
     app[CHECKED] = set()
-    app[ZIPS] = {}
+    app[ZIPS] = Zips(service.path.parent)
     app.add_routes(routes)
 
     async def lifecycle(_: web.Application):
         await service.start()
         yield
+        await app[ZIPS].close()
         await service.stop()
 
     app.cleanup_ctx.append(lifecycle)

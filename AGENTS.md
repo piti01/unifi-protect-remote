@@ -29,6 +29,7 @@ release and whenever a Protect update breaks something.
 | `backup.py` | One worker per console: find events, download them |
 | `alerts.py` | Detect problems, send mail |
 | `service.py` | Starts and restarts workers, housekeeping |
+| `zips.py` | Temporary ZIP files for downloads |
 | `web.py`, `auth.py` | JSON API, the hook for a future login |
 | `i18n.py`, `static/de.json` | Translations for server and browser |
 | `static/*.js` | Interface: `ui.js` helpers, `app.js` navigation and status, `recordings.js`, `settings.js`, `usage.js` storage chart |
@@ -60,6 +61,9 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
 
 11. **The animation in the README shows the current interface.** If something it shows looks or works differently, render it
     again with `.venv/bin/python docs/animation.py` in the same change, and follow [docs/animation.md](docs/animation.md).
+
+12. **No temporary file stays behind.** ZIP files are unnamed files that vanish with the process. Every way out, such as
+    done, cancelled, failed or forgotten, must close them, and `tests/test_zips.py` checks each one.
 
 ## Style
 

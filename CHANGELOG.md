@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- ZIP files are made on the server first and then downloaded at full speed. Several recordings are read at once, which is
+  much faster if they are on a network share. Making and downloading can both be cancelled.
+- The temporary ZIP file has no name on the disk, so that not even a crash leaves it behind. It is deleted after the
+  download, when cancelled, or after ten minutes without a download.
+- The largest ZIP file can be set (`zip_max_gb`), 1 GB by default.
+- The play button of a recording is now next to the download button. Lists always start with 50 recordings per page.
+
 ## 2026-12f
 
 - Recordings are shown in pages of 25, 50, 100 or all at once.

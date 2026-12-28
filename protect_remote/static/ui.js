@@ -82,7 +82,7 @@ export async function api(path, method = "GET", body) {
   try { resp = await fetch("api/" + path, init); } catch { throw new Error(t("Cannot reach the backup server.")); }
   // A future login form belongs here: if (resp.status === 401) ...
   const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-  if (!resp.ok) throw Object.assign(new Error(data.error), data);
+  if (!resp.ok) throw Object.assign(new Error(data.error), data, { status: resp.status });
   return data;
 }
 

@@ -3,6 +3,7 @@ host: 0.0.0.0          # address and port of the web interface, restart after ch
 port: 8080
 storage: /backup       # local folder, or an SMB/NFS share that is already mounted
 language: en           # language of e-mails, en or de. The web interface follows the browser
+zip_max_gb: 1          # largest ZIP file that can be downloaded. It is made next to this file first. 0 is unlimited
 favorite: home         # id of the console that the web interface shows first. Empty means the first one
 
 smtp:                  # one e-mail account for all consoles

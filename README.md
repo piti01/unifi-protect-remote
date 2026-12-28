@@ -76,6 +76,7 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | --- | --- |
 | `favorite` | ID of the console that the web interface shows first. The first console is the favorite until you click the star of another one in the settings. |
 | `storage` | Folder for recordings. Inside a console, it sets a separate folder for this console; empty means the one for all. Recordings that already exist stay in their old folder and remain available. |
+| `zip_max_gb` | Largest ZIP file to download, 1 GB by default. 0 is unlimited. The file is made in the folder of `config.yaml` first, so this much space is needed there for a short time. It is deleted after the download, when you cancel, or after ten minutes without a download, and never survives a restart. |
 | `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
 | `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |

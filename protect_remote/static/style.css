@@ -45,8 +45,8 @@ button, .button { font: inherit; font-weight: 500; padding: .42rem .9rem; border
   display: inline-flex; align-items: center; justify-content: center; gap: .4rem; transition: background .15s, border-color .15s, transform .1s; }
 button:hover, .button:hover { border-color: var(--muted); }
 button:active { transform: scale(.98); }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
 button:disabled { opacity: .45; cursor: default; transform: none; }
 button.danger { color: var(--bad); }
 button.solid { background: var(--bad); border-color: var(--bad); color: light-dark(#fff, #16090a); }
@@ -188,13 +188,15 @@ summary .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 .pager button.on:not(.round) { background: var(--accent); color: var(--on-accent); }
 .day { padding: .5rem 1rem; font-size: .85rem; font-weight: 600; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--line);
   position: sticky; top: 58px; z-index: 1; }
-.clip { display: grid; grid-template-columns: auto 7.2rem minmax(0, 1fr) minmax(0, 1.4fr) 3rem 4.5rem auto; gap: .8rem; align-items: center;
+.clip { display: grid; grid-template-columns: auto 5rem minmax(0, 1fr) minmax(0, 1.4fr) 3rem 4.5rem auto auto; gap: .8rem; align-items: center;
   padding: .45rem 1rem; border-bottom: 1px solid var(--line); cursor: pointer; transition: background .12s; }
 .clip:last-child { border-bottom: 0; }
 .clip:hover, .clip.on, .clip.chosen { background: var(--tint); }
-.clip button.play { border: 0; background: none; padding: 0; justify-content: start; font-variant-numeric: tabular-nums; }
-.play .icon { padding: 3px; width: 26px; height: 26px; border-radius: 50%; background: var(--soft); color: var(--muted); transition: background .15s, color .15s; }
-.clip:hover .play .icon { background: var(--accent); color: var(--on-accent); }
+.clip .time { font-weight: 500; font-variant-numeric: tabular-nums; }
+.clip .play + .round { margin-left: -.3rem; }
+/* The circle shows what a click does here: the whole row plays, only the download button downloads. */
+.clip:hover:not(:has(a.round:hover)) .play, .clip a.round:hover { background: color-mix(in srgb, var(--accent) 20%, var(--card)); color: var(--accent); }
+@media (hover: none) { .clip .round { background: color-mix(in srgb, var(--accent) 20%, var(--card)); color: var(--accent); } }
 .clip .name { font-weight: 500; }
 .clip .num { text-align: right; font-variant-numeric: tabular-nums; }
 .clip .name, .clip .num { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -207,7 +209,7 @@ summary .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: .6rem .7rem .6rem 1.1rem; z-index: 3;
   box-shadow: 0 8px 30px rgb(0 0 0 / .22); width: max-content; max-width: calc(100vw - 2rem); animation: rise .2s ease-out; }
 .selection small { display: block; }
-.working { display: flex; align-items: center; gap: .9rem; padding-right: .7rem; min-width: 230px; font-variant-numeric: tabular-nums; }
+.working { flex: 1; display: flex; align-items: center; gap: .9rem; padding-right: .7rem; min-width: 230px; font-variant-numeric: tabular-nums; }
 .progress { position: relative; width: 44px; height: 44px; flex: none; }
 .progress circle { fill: none; stroke: var(--soft); stroke-width: 4.5; }
 .progress .arc { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .45s ease-out, stroke .3s; }
@@ -273,15 +275,15 @@ dialog .note { margin: 0 1rem 1rem; }
   main { padding: 1rem .75rem 2rem; }
   .card { padding: 1rem; }
   .consoles { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); } .consoles button { gap: .5rem; padding: .6rem .7rem; }
-  .clip { grid-template-columns: auto 6.8rem minmax(0, 1fr) auto auto; gap: .6rem; padding: .55rem .75rem; }
+  .clip { grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; gap: .6rem; padding: .55rem .75rem; }
   .clip .num, .tag span { display: none; } .tag { padding: .2rem; }
   .period .hint { display: none; }
   .period label { width: 100%; justify-content: space-between; }
   .axis span:nth-child(even) { display: none; }
   .summary { margin-left: 0; width: 100%; }
-  .tools { padding: .55rem .75rem; } .tools .row .muted { display: none; } .tools .segments button { padding: .25rem .6rem; }
+  .tools { padding: .55rem .75rem; } .tools .row .muted { display: none; } .tools .segments { flex-wrap: nowrap; } .tools .segments button { padding: .25rem .5rem; }
   .chosen-bar { width: calc(100vw - 1.5rem); max-width: none; flex-wrap: wrap; padding: .7rem .8rem; }
-  .chosen-bar > .grow { flex-basis: 70%; } .chosen-bar .round { order: 1; } .chosen-bar button:not(.round) { order: 2; flex: 1; min-height: 44px; }
+  .chosen-bar > .grow { flex-basis: 70%; } .chosen-bar .round { order: 1; } .chosen-bar .button, .chosen-bar button:not(.round) { order: 2; flex: 1; min-height: 44px; }
   .ask { width: calc(100vw - 2rem); } .ask .actions { flex-direction: column-reverse; align-items: stretch; } .ask .actions button { min-height: 44px; }
   .filters select { flex: 1; min-width: 0; }
   .field { grid-template-columns: minmax(0, 1fr); }

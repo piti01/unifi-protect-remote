@@ -93,6 +93,7 @@ class Config:
     port: int = 8080
     storage: str = ""
     language: str = "en"  # of e-mails; the web interface follows the browser
+    zip_max_gb: float = 1  # largest ZIP file to download, 0 is unlimited
     smtp: Smtp = field(default_factory=Smtp)
     favorite: str = ""  # id of the console that the web interface shows first
     instances: list[Instance] = field(default_factory=list)

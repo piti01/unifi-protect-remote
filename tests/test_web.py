@@ -3,14 +3,14 @@ import io
 import time
 import zipfile
 
-import aiohttp
 import pytest
 import yaml
+from aiohttp import ClientError
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import until
 from fake_protect import MP4
 
-from protect_remote import auth, web
+from protect_remote import auth
 from protect_remote.service import Service
 from protect_remote.web import create_app
 
@@ -115,28 +115,35 @@ def test_list_play_and_download(site):
     site(test)
 
 
+async def make_zip(client, ids):
+    path = "/api/zip/" + (await call(client, "POST", "/api/zip", {"ids": ids}))["id"]
+    while (found := await call(client, "GET", path + "/progress"))["state"] == "building":
+        await asyncio.sleep(0.01)
+    return path, found
+
+
 def test_zip_of_a_selection(site):
     async def test(client, fake, form):
-        async def fetch(ids):
-            job = (await call(client, "POST", "/api/zip", {"ids": ids}))["id"]
-            progress = f"/api/zip/{job}/progress"
-            assert (await call(client, "GET", progress))["state"] == "waiting"
-            resp = await client.get(f"/api/zip/{job}")
-            assert "attachment" in resp.headers["Content-Disposition"]
-            data = await resp.read()
-            return zipfile.ZipFile(io.BytesIO(data)), await call(client, "GET", progress)
-
         store = await set_up(client, fake, form)
         ids = [c["id"] for c in (await call(client, "GET", "/api/clips"))["clips"]]
-        archive, progress = await fetch(ids[:2])
-        assert archive.testzip() is None
-        assert len(archive.namelist()) == 2
-        assert archive.read(archive.namelist()[0]) == MP4
-        assert progress == {"state": "done", "done": 2 * len(MP4), "total": 2 * len(MP4)}
+        path, found = await make_zip(client, ids[:2])
+        assert (found["state"], found["done"]) == ("ready", 0)
+        for _ in range(2):  # some phones ask twice
+            resp = await client.get(path)
+            assert "attachment" in resp.headers["Content-Disposition"]
+            data = await resp.read()
+            assert len(data) == int(resp.headers["Content-Length"]) == found["total"]
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            assert archive.testzip() is None
+            assert len(archive.namelist()) == 2
+            assert archive.read(archive.namelist()[0]) == MP4
+        found = await call(client, "GET", path + "/progress")
+        assert (found["state"], found["done"]) == ("sent", len(data))
         store.file(ids[0]).unlink()
-        archive, _ = await fetch([*ids, *range(10**6, 10**6 + 40000)])  # more than SQLite takes as parameters
-        assert sorted(archive.namelist())[0] == "MISSING.txt"
-        assert len(archive.namelist()) == 3
+        path, _ = await make_zip(client, [*ids, *range(10**6, 10**6 + 40000)])  # more than SQLite takes as parameters
+        with zipfile.ZipFile(io.BytesIO(await (await client.get(path)).read())) as archive:
+            assert sorted(archive.namelist())[0] == "MISSING.txt"
+            assert len(archive.namelist()) == 3
         for bad in ({}, {"ids": []}, {"ids": [999]}, {"ids": ["1"]}, {"ids": "1"}):
             await call(client, "POST", "/api/zip", bad, 400)
         assert (await client.get("/api/zip/unknown")).status == 404
@@ -144,21 +151,42 @@ def test_zip_of_a_selection(site):
     site(test)
 
 
-def test_a_failed_zip_is_reported(site, monkeypatch):
+def test_a_paused_download_can_be_cancelled(site):
     async def test(client, fake, form):
-        async def broken(*_):
-            raise OSError
+        store = await set_up(client, fake, form, events=1)
+        clip = (await call(client, "GET", "/api/clips"))["clips"][0]["id"]
+        store.file(clip).write_bytes(bytes(50_000_000))  # more than the connection takes without being read
+        path, _ = await make_zip(client, [clip])
+        job = next(iter(next(v for k, v in client.app.items() if "zips" in str(k)).jobs.values()))
+        async with client.get(path) as resp:
+            await until(lambda: job.done)
+            assert (await call(client, "GET", path + "/progress"))["state"] == "sending"
+            await call(client, "DELETE", path, {})
+            await until(lambda: job.file is None, 2)
+            with pytest.raises(ClientError):
+                await resp.read()
+        assert (await client.get(path)).status == 404
+        # If the browser gives up instead, the file stays for another attempt.
+        path, _ = await make_zip(client, [clip])
+        resp = await client.get(path)
+        resp.close()
+        while (found := await call(client, "GET", path + "/progress"))["state"] == "sending":
+            await asyncio.sleep(0.02)
+        assert found["state"] == "ready"
 
-        await set_up(client, fake, form)
+    site(test)
+
+
+def test_size_of_a_zip_is_limited(site):
+    async def test(client, fake, form):
+        store = await set_up(client, fake, form)
         ids = [c["id"] for c in (await call(client, "GET", "/api/clips"))["clips"]]
-        job = (await call(client, "POST", "/api/zip", {"ids": ids}))["id"]
-        with monkeypatch.context() as patch:
-            patch.setattr(web, "_write_zip", broken)
-            with pytest.raises(aiohttp.ClientError):
-                await (await client.get(f"/api/zip/{job}")).read()
-        assert (await call(client, "GET", f"/api/zip/{job}/progress"))["state"] == "failed"
-        assert await (await client.get(f"/api/zip/{job}")).read()  # some phones ask a second time
-        assert (await call(client, "GET", f"/api/zip/{job}/progress"))["state"] == "done"
+        store.db.execute("UPDATE clips SET size=400000000")
+        assert "limit is 1 GB" in (await call(client, "POST", "/api/zip", {"ids": ids}, 400))["error"]
+        await make_zip(client, ids[:2])
+        cfg = await call(client, "GET", "/api/config")
+        await call(client, "PUT", "/api/config", cfg | {"zip_max_gb": 0})
+        await make_zip(client, ids)
 
     site(test)
 
