@@ -1,10 +1,10 @@
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY protect_remote protect_remote
 RUN pip install --no-cache-dir --no-compile --target /app .
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 ENV PYTHONPATH=/app PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PROTECT_REMOTE_CONFIG=/config/config.yaml
 COPY --from=build /app /app
 RUN mkdir /config /backup && chown 1000:1000 /config /backup
