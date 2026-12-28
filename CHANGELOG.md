@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12b
+
 - E-mail alerts can be switched on and off one by one for each console (`alerts.send`). All are on by default.
 - New alert when storage space runs low, by default when only 10% is free (`alerts.low_space_percent`). The storage bar
   in the status changes color at the same limit. `/healthz` reports it as a problem, too.
