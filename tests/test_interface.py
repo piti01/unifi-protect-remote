@@ -31,7 +31,8 @@ def test_no_colors_or_styles_in_scripts():
         assert not re.search(r"""["'`]#[0-9a-fA-F]{3,8}["'`]|\brgba?\(|\bhsla?\(""", text), name
         for style in re.findall(r"\bstyle: (.{0,12})", text):
             assert re.match(r"`(width|left|--level): ", style), f"{name}: {style}"
-        assert set(re.findall(r"\.style\.(\w+)", text)) <= {"left", "width"}, name
+        assert set(re.findall(r"\.style\.(\w+)", text)) <= {"left", "width", "setProperty"}, name
+        assert set(re.findall(r"setProperty\((.{9})", text)) <= {'"--ratio"'}, name
 
 
 def test_no_html_from_strings():

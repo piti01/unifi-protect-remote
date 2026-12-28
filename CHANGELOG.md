@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The player is as wide as the video, without black bars at its sides.
+
 ## 2026-12h
 
 **Before you update**

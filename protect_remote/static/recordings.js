@@ -414,6 +414,7 @@ function play(index) {
   if (!player.open) player.showModal();
 }
 export const closePlayer = () => player.open && player.close();
+videoEl.addEventListener("loadedmetadata", () => videoEl.videoHeight && player.style.setProperty("--ratio", videoEl.videoWidth / videoEl.videoHeight));
 videoEl.addEventListener("error", () => { if (videoEl.getAttribute("src")) $("p-error").hidden = false; });
 player.addEventListener("close", () => { videoEl.pause(); videoEl.removeAttribute("src"); videoEl.load(); });
 player.addEventListener("click", (e) => { if (e.target === player) player.close(); });
