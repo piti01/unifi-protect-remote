@@ -10,7 +10,7 @@ jobs:
     strategy:
       matrix: { python: ["3.11", "3.13", "3.14"] }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with: { python-version: "${{ matrix.python }}", cache: pip, cache-dependency-path: pyproject.toml }
       - run: pip install -e .[dev]
@@ -19,7 +19,7 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t protect-remote .
       - name: Start it and wait for an answer
         run: |
