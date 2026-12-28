@@ -3,6 +3,9 @@
 A small service that copies UniFi Protect recordings to another machine in near real time. When the console is
 broken, stolen, hacked or burnt, its footage is still there.
 
+![The web interface: choosing a period on the timeline, watching a recording, switching between consoles, the storage in
+the status, and the settings of a console](docs/animation.webp)
+
 > [!NOTE]
 > This is an independent open-source project. It is not affiliated with, endorsed by or supported by Ubiquiti Inc.
 > UniFi and UniFi Protect are trademarks of Ubiquiti Inc.
@@ -72,6 +75,7 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | Setting | Meaning |
 | --- | --- |
 | `favorite` | ID of the console that the web interface shows first. The first console is the favorite until you click the star of another one in the settings. |
+| `storage` | Folder for recordings. Inside a console, it sets a separate folder for this console; empty means the one for all. Recordings that already exist stay in their old folder and remain available. |
 | `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
 | `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
@@ -94,7 +98,7 @@ settings stops its backup at once and keeps its recordings, which then no longer
 | --- | --- |
 | Connection lost | The console has not answered for `offline_minutes`. |
 | No new recordings | The newest recording is older than `no_video_hours`. Raise this for quiet places. |
-| Storage almost full | Only `low_space_percent` of the storage is free, 10 by default. The backup continues, and the storage bar in the status changes color. |
+| Storage almost full | Only `low_space_percent` of the storage of this console is free, 10 by default. The backup continues, and the storage bar in the status changes color. |
 | Storage problem | The share is not mounted, the disk is full or does not respond. |
 
 Each console has its own recipients, and `send` chooses its e-mails; all are on by default. The status and `/healthz`
@@ -125,6 +129,8 @@ Recordings cannot be imported back into Protect. This is an archive, not an imag
   put a reverse proxy with authentication in front, or keep it in a VPN. See [SECURITY.md](SECURITY.md).
 - **Storage marker.** The file `.protect-remote` in the storage folder proves that a share is mounted. If it is
   missing, nothing is written, so a lost mount never fills the system disk.
+- **One folder per console.** With Docker, every folder has to be mounted in `compose.yaml`, for example
+  `- /mnt/office:/office`; with systemd, add it to `ReadWritePaths`. Consoles that share a disk also share its free space.
 - **H.265.** Cameras set to *Enhanced* encoding record H.265, which some browsers cannot play. Downloads still work.
 - **Clips that fail** are tried 8 times over about two hours. After that, *Status → Try again* repeats them.
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Each console can have its own folder for recordings (`storage` of the console). Existing recordings stay where they are.
+- The status shows the storage of each console, and a chart of what takes up the space, by camera or by event.
+- Alerts about full or missing storage are checked for each console separately. A slow share no longer delays others.
+- Clearer player and settings on phones.
+- The status no longer jumps while a console connects, looks for recordings or downloads.
+- Fixed: after choosing another storage folder, older recordings could no longer be played.
+
 ## 2026-12d
 
 - Optional for each console: a motion is not saved if a smart detection on the same camera starts at most 3 seconds

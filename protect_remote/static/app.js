@@ -1,17 +1,18 @@
 // Navigation and the status page.
 import { $, act, api, h, icon, recordings, setLanguage, size, t, when } from "./ui.js";
 import { closePlayer, recordingsPage, recordingsTick } from "./recordings.js";
+import { usageChart } from "./usage.js";
 import { settingsPage, setupPage } from "./settings.js";
 
 const main = $("main");
 
 const stateName = (state) => ({
-  connected: t("Connected"), connecting: t("Connecting…"), searching: t("Connected, looking for recordings…"),
+  connected: t("Connected"), connecting: t("Connecting…"), searching: t("Looking for recordings…"),
   disconnected: t("Not connected"), paused: t("Paused"),
 })[state];
 const problemName = (kind) => ({ offline: t("Connection lost"), no_video: t("No new recordings"), low_space: t("Storage almost full"), storage: t("Storage problem") })[kind];
 
-function consoleCard(i) {
+function consoleCard(i, kinds) {
   const fact = (name, value) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
   const pending = i.clips.pending?.count || 0;
   const failed = i.clips.failed?.count || 0;
@@ -21,31 +22,36 @@ function consoleCard(i) {
     await refresh();
   });
   return h("section", { className: "card" },
-    h("div", { className: "row" }, h("h2", { className: "grow" }, i.name),
-      i.state === "disconnected" && h("button", { onclick: reconnect }, icon("refresh"), t("Reconnect now")),
+    h("div", { className: "row headline" }, h("h2", { className: "grow" }, i.name),
       h("span", { className: "state " + i.state }, stateName(i.state))),
     i.error && h("p", { className: "note bad" }, i.error),
+    i.state === "disconnected" && h("button", { onclick: reconnect }, icon("refresh"), t("Reconnect now")),
     Object.entries(i.problems).map(([kind, text]) => h("p", { className: "note " + (kind === "low_space" ? "warn" : "bad") }, h("strong", {}, problemName(kind) + ": "), text)),
     h("dl", { className: "facts" },
       fact(t("Saved"), h("span", {}, recordings(i.clips.done?.count || 0), h("small", {}, size(i.clips.done?.size)))),
       fact(t("Newest recording"), when(i.newest)), fact(t("Last contact"), when(i.contact)),
-      fact(t("Waiting"), recordings(pending)),
+      // The second line is always there, or the page would jump with every download.
+      fact(t("Waiting"), h("span", {}, recordings(pending), h("small", { className: "loading" }, i.current.length
+        ? t("Downloading: {names}", { names: [...new Set(i.current.map((c) => c.camera))].join(", ") }) : "\u00a0"))),
       failed > 0 && fact(t("Failed"), h("span", {}, recordings(failed) + " ", h("button", { onclick: retry }, t("Try again"))))),
-    i.current.length > 0 && h("p", { className: "muted loading" }, icon("download"), t("Downloading: {names}", { names: i.current.map((c) => c.camera).join(", ") })));
+    storagePart(i.storage, i.problems.low_space || i.problems.storage),
+    usageChart(i, kinds));
 }
+
+const storagePart = ({ path, space }, low) => h("div", { className: "storage" },
+  h("div", { className: "row" }, h("h3", { className: "grow" }, t("Storage")), h("span", { className: "muted" }, path)),
+  space && h("div", { className: "meter" }, h("span", { className: low ? "full" : "", style: `width: ${100 * (1 - space[0] / space[1])}%` })),
+  space && h("p", { className: "muted" }, t("{free} free of {total}", { free: size(space[0]), total: size(space[1]) })));
 
 async function statusPage(_, status) {
   status ||= await api("status");
-  const { disk } = status;
-  const low = status.instances.some((i) => i.problems.low_space || i.problems.storage);
+  const focus = document.activeElement;
   main.replaceChildren(h("h1", {}, t("Status")),
     status.mail_error ? h("p", { className: "note bad" }, t("The last e-mail alert could not be sent: "), status.mail_error) : "",
-    ...status.instances.map(consoleCard),
+    ...status.instances.map((i) => consoleCard(i, status.kinds)),
     status.instances.length ? "" : h("div", { className: "card empty" }, h("p", {}, t("No console is being backed up.")),
-      h("a", { className: "button", href: "#/settings" }, t("Add console"))),
-    disk ? h("section", { className: "card" }, h("h2", {}, t("Storage")),
-      h("div", { className: "meter" }, h("span", { className: low ? "full" : "", style: `width: ${100 * (1 - disk.free / disk.total)}%` })),
-      h("p", { className: "muted" }, t("{free} free of {total}", { free: size(disk.free), total: size(disk.total) }))) : "");
+      h("a", { className: "button", href: "#/settings" }, t("Add console"))));
+  if (focus.isConnected) focus.focus({ preventScroll: true }); // the charts stay, but were taken out for a moment
 }
 
 // --- navigation ---

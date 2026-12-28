@@ -14,15 +14,15 @@ export function h(tag, props = {}, ...children) {
   return el;
 }
 
-export function icon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", "static/icons.svg#" + name);
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(use);
-  return svg;
+/** Like h(), for the parts of a drawing. */
+export function svg(tag, attributes, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+  el.append(...children);
+  return el;
 }
+
+export const icon = (name) => svg("svg", { class: "icon", "aria-hidden": "true" }, svg("use", { href: "static/icons.svg#" + name }));
 
 // --- languages: the English text is the key, de.json holds the translations for browser and server ---
 
@@ -52,7 +52,7 @@ export const t = (text, values = {}) => (catalog[text] || text).replace(/\{(\w+)
 export const kindName = (kind) => ({
   motion: t("Motion"), person: t("Person"), vehicle: t("Vehicle"), animal: t("Animal"), package: t("Package"),
   licensePlate: t("License plate"), face: t("Face"), audio: t("Sound alarm"), ring: t("Doorbell"),
-  continuous: t("Continuous recording"), smart: t("Other detection"),
+  continuous: t("Continuous recording"), smart: t("Other detection"), several: t("Several at once"),
 })[kind] || kind;
 
 const date = (s) => new Date(s * 1000);
@@ -106,9 +106,9 @@ export const act = (fn) => async (event) => {
   }
 };
 
-/** A row of buttons of which one is active. `options` is [[value, text], ...]. */
-export function segments(options, current, onpick) {
-  const box = h("div", { className: "segments", role: "group" });
+/** A row of buttons of which one is active. `options` is [[value, text or nodes], ...]. */
+export function segments(options, current, onpick, className = "") {
+  const box = h("div", { className: "segments " + className, role: "group" });
   const draw = () => box.replaceChildren(...options.map(([value, text]) => h("button", {
     type: "button", className: value === current ? "on" : "", ariaPressed: String(value === current),
     onclick: () => { current = value; draw(); onpick(value); } }, text)));

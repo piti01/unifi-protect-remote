@@ -12,6 +12,7 @@ services:
     volumes:
       - ./config:/config     # settings and index, keep this on a local disk
       - ./backup:/backup     # recordings: a local folder or a mounted SMB/NFS share
+      # - /mnt/office:/office  # another folder, for a console with its own storage
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

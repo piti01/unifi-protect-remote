@@ -197,6 +197,9 @@ function smtpForm(cfg) {
         h("button", { onclick: act(async () => { await api("test-mail", "POST", { smtp, to: probe.to }); toast(t("Test e-mail sent.")); }) }, t("Send test")))));
 }
 
+const ownStorage = (inst, cfg) => field(inst, "storage", t("Folder for recordings"), { placeholder: cfg.storage, spellcheck: false,
+  hint: t("Leave empty to use the default folder. After a change, existing recordings stay where they are and remain available.") });
+
 const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "storage", t("Folder for recordings"), { placeholder: "/backup",
   hint: t("Absolute path on this server: a local disk or an SMB/NFS share that is already mounted") }));
 
@@ -259,23 +262,26 @@ export async function settingsPage(main, opened = null) {
     });
     const about = (text) => h("p", { className: "muted" }, text);
     const parts = {
-      cameras: [t("Cameras and events"), () => [cameraForm(inst, kinds)]],
-      keep: [t("Retention"), () => [about(t("Which recordings are fetched, and when they are deleted here.")), rangeForm(inst)]],
-      alerts: [t("E-mail alerts"), () => [about(t("Switched-off alerts send no e-mail, but still show up in the status.")), alertForm(inst, cfg.defaults)]],
-      speed: [t("Download speed"), () => [about(t("How much the backup may use of the console and the network.")), loadForm(inst)]],
-      login: [t("Address and login"), () => [about(t("How this server reaches the console.")), connection.node,
+      cameras: [t("Cameras and events"), "camera", t("Cameras"), () => [cameraForm(inst, kinds)]],
+      keep: [t("Storage and retention"), "storage", t("Storage"), () => [about(t("Where recordings are stored, which ones are fetched, and when they are deleted here.")),
+        h("div", { className: "fields" }, ownStorage(inst, cfg)), rangeForm(inst)]],
+      alerts: [t("E-mail alerts"), "ring", t("Alerts"), () => [about(t("Switched-off alerts send no e-mail, but still show up in the status.")), alertForm(inst, cfg.defaults)]],
+      speed: [t("Download speed"), "speed", t("Speed"), () => [about(t("How much the backup may use of the console and the network.")), loadForm(inst)]],
+      login: [t("Address and login"), "key", t("Login"), () => [about(t("How this server reaches the console.")), connection.node,
         h("div", { className: "actions" },
           h("button", { onclick: act(async () => { await connection.submit(() => testConnection(inst)); update(); }) }, t("Test connection")),
           h("button", { className: "danger", onclick: remove }, icon("trash"), t("Remove console")))]],
     };
     const panel = h("div", { className: "panel" });
-    const show = (key) => { tabs[inst.id] = key; panel.replaceChildren(...parts[key][1]()); };
+    const show = (key) => { tabs[inst.id] = key; panel.replaceChildren(h("h2", { className: "short" }, parts[key][0]), ...parts[key][3]()); };
     const current = tabs[inst.id] || "cameras";
     show(current);
     const box = h("details", { className: "card console", open: opened?.includes(inst.id) ?? cfg.instances.length === 1 },
       h("summary", {}, onOff(inst.enabled, (on) => (inst.enabled = on), t("Backup of {name} is active", { name: inst.name })),
         h("strong", { className: "name" }, inst.name), h("span", { className: "muted" }, inst.host), star(inst)),
-      segments(Object.entries(parts).map(([key, [title]]) => [key, title]), current, show), panel);
+      // On a phone there is room for an icon and one word, and the full name stands above the content.
+      segments(Object.entries(parts).map(([key, [title, symbol, word]]) => [key,
+        [icon(symbol), h("span", { className: "long" }, title), h("span", { className: "short" }, word)]]), current, show, "tabs"), panel);
     box.dataset.id = inst.id;
     return box;
   };
@@ -302,6 +308,7 @@ export async function settingsPage(main, opened = null) {
       main.querySelector(`[data-id="${id}"]`).scrollIntoView({ block: "start" });
     });
     adding.replaceChildren(h("section", { className: "card" }, h("h2", {}, t("Add console")), connection.node,
+      h("div", { className: "fields" }, ownStorage(inst, cfg)),
       h("div", { className: "actions" }, h("button", { className: "primary", onclick: connect }, t("Connect and start backup")),
         h("button", { onclick: () => adding.replaceChildren(addButton) }, t("Cancel")))));
     adding.querySelector("input").focus();
@@ -311,7 +318,8 @@ export async function settingsPage(main, opened = null) {
 
   const page = h("div", { oninput: update, onchange: update, onclick: () => setTimeout(update) },
     h("h1", {}, t("Settings")), cfg.instances.map(card), adding,
-    h("section", { className: "card" }, h("h2", {}, t("Storage")), storageForm(cfg)),
+    h("section", { className: "card" }, h("h2", {}, t("Default storage")),
+      h("p", { className: "muted" }, t("For all consoles without a folder of their own.")), storageForm(cfg)),
     h("section", { className: "card" }, h("h2", {}, t("E-mail account")), smtpForm(cfg)), bar);
   main.replaceChildren(page);
   drawStars();

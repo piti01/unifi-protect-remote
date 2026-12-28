@@ -258,6 +258,31 @@ def test_favorite_console(site):
     site(test)
 
 
+def test_storage_problems_concern_only_their_console(site, tmp_path):
+    async def test(client, fake, form):
+        await set_up(client, fake, form)
+        office = form["instances"][0] | {"name": "Office", "storage": str(tmp_path / "office")}
+        await call(client, "POST", "/api/instances", office)
+
+        async def consoles():
+            return {i["id"]: i for i in (await call(client, "GET", "/api/status"))["instances"]}
+
+        while (await consoles())["office"]["clips"].get("done", {}).get("count") != 3:
+            await asyncio.sleep(0.05)
+        assert len(list((tmp_path / "office" / "office").rglob("*.mp4"))) == 3
+        (tmp_path / "office" / ".protect-remote").unlink()
+        await call(client, "PUT", "/api/config", await call(client, "GET", "/api/config"))  # checks at once
+        while not (found := await consoles())["office"]["problems"]:
+            await asyncio.sleep(0.05)
+        assert set(found["office"]["problems"]) == {"storage"}
+        assert found["home"]["problems"] == {}
+        assert found["office"]["storage"] == {"path": str(tmp_path / "office"), "space": None}
+        assert found["home"]["storage"]["space"][1] > 0
+        assert sum(c["size"] for c in (await call(client, "GET", "/api/usage/home"))["camera"]) == 3 * len(MP4)
+
+    site(test)
+
+
 def test_timeline(site):
     async def test(client, fake, form):
         await set_up(client, fake, form)  # one, two and three hours ago

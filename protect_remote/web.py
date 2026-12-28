@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 import smtplib
 import zipfile
 from dataclasses import asdict, replace
@@ -118,26 +117,25 @@ async def status(request: web.Request) -> web.Response:
                 "contact": float(store.get(f"{inst.id}:contact", "0")),
                 "newest": store.newest(inst.id),
                 "clips": store.stats(inst.id),
+                "storage": {"path": str(store.root_of(inst.id) or ""), "space": service.space.get(inst.id)},
             }
         )
-    disk = None
-    if store.root:
-        try:
-            usage = await asyncio.to_thread(shutil.disk_usage, store.root)
-            disk = {"total": usage.total, "free": usage.free}
-        except OSError:
-            pass
     return web.json_response(
         {
             "setup": service.config.needs_setup,
             "instances": out,  # the favorite comes first
             "favorite": favorite,
-            "disk": disk,
             "mail_error": tr(request, store.get("mail_error")),
             "archive": store.archived_cameras(),
             "kinds": conf.EVENT_KINDS,
         }
     )
+
+
+@routes.get("/api/usage/{instance}")
+async def usage(request: web.Request) -> web.Response:
+    """What the recordings of a console need, by camera and by kind of event."""
+    return web.json_response(request.app[SERVICE].store.usage(request.match_info["instance"]))
 
 
 def _public(cfg: conf.Config) -> dict[str, Any]:
@@ -367,7 +365,7 @@ async def download_zip(request: web.Request) -> web.StreamResponse:
     """Stream the selected clips (?ids=1,2) or everything a filter matches, without a temporary file."""
     store, query = request.app[SERVICE].store, _query(request)
     rows = store.clips(query)
-    if not rows or not store.root:
+    if not rows:
         raise web.HTTPNotFound(text=tr(request, "No recordings selected"))
     name = f"recordings-{datetime.now():%Y%m%d-%H%M%S}.zip"
     resp = web.StreamResponse(
@@ -378,7 +376,7 @@ async def download_zip(request: web.Request) -> web.StreamResponse:
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:  # video does not compress
         for row in rows:
             try:
-                source = await asyncio.to_thread((store.root / row["path"]).open, "rb")
+                source = await asyncio.to_thread(store.locate(row).open, "rb")
             except OSError:
                 missing.append(row["path"])
                 continue

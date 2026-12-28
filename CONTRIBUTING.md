@@ -25,7 +25,8 @@ Then set up `127.0.0.1`, port `7443`, user `backup`, password `secret`.
 - Add a test that fails without your change.
 - Describe user-visible changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md).
 - Changes to the web interface or alerts must follow the [interface guidelines](docs/interface.md). They are mandatory
-  for people and AI assistants alike, and checked in CI and in review. Add a screenshot.
+  for people and AI assistants alike, and checked in CI and in review. Add a screenshot, and render the
+  [animation in the README](docs/animation.md) again if it shows what you changed.
 - Say which Protect version and console you tested with if you touched `protect.py`.
 - New dependencies need a very good reason. To see whether the existing ones and the Protect API are current, run
   `.venv/bin/python .claude/skills/dependencies/dependencies.py check`.

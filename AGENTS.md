@@ -10,6 +10,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/python .claude/skills/release/release.py check   # lint, format and tests, as in CI
 .venv/bin/pytest tests/test_backup.py -k truncated         # a single test
 .venv/bin/python tests/fake_protect.py                     # a console to try things with
+.venv/bin/python docs/animation.py                         # render the animation in the README
 ```
 
 To make a release, use the `release` skill in `.claude/skills/release`. Never set a version or tag by hand.
@@ -30,7 +31,7 @@ release and whenever a Protect update breaks something.
 | `service.py` | Starts and restarts workers, housekeeping |
 | `web.py`, `auth.py` | JSON API, the hook for a future login |
 | `i18n.py`, `static/de.json` | Translations for server and browser |
-| `static/*.js` | Interface: `ui.js` helpers, `app.js` navigation and status, `recordings.js`, `settings.js` |
+| `static/*.js` | Interface: `ui.js` helpers, `app.js` navigation and status, `recordings.js`, `settings.js`, `usage.js` storage chart |
 
 An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the event list and queues clips in SQLite,
 `_download_loop`, running `parallel_downloads` times, fetches them newest first.
@@ -45,7 +46,9 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
 3. **A file with its final name is complete.** Write to `.part`, check, fsync, rename.
 4. **Never delete because the console is silent.** Retention counts from the newest recording. Deletions on the
    console are not mirrored.
-5. **An unmounted share is an error, not an empty folder.** Only `open_storage()` creates the marker file.
+5. **An unmounted share is an error, not an empty folder.** Only `open_storage()` creates the marker file, once for each
+   folder. A console can have its own folder, and a clip stays in the folder it was saved to (`root` in the index), so
+   always ask `root_of()` or `locate()`.
 6. **File names are a public format.** The index is rebuilt from them, so `clip_path()` and `NAME` must agree, and old
    names must stay readable.
 7. **Passwords never leave through the API**, nor go to an address other than the one they were entered for.
@@ -54,6 +57,9 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
    The SQLite index is on a local disk and is the exception.
 10. **The interface follows [docs/interface.md](docs/interface.md).** Read it before you touch `static/` or alerts, and
     go through its checklist before you say you are done. It is mandatory, not a suggestion.
+
+11. **The animation in the README shows the current interface.** If something it shows looks or works differently, render it
+    again with `.venv/bin/python docs/animation.py` in the same change, and follow [docs/animation.md](docs/animation.md).
 
 ## Style
 

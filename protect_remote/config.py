@@ -58,6 +58,7 @@ class Instance:
     id: str = ""
     name: str = ""
     enabled: bool = True
+    storage: str = ""  # folder of this console, empty means the one for all
     host: str = ""
     port: int = 443
     username: str = ""
@@ -169,6 +170,8 @@ def parse(data: Any) -> Config:
         if not inst.id or inst.id in seen:
             raise ConfigError(f"{label}: needs a unique name")
         seen.add(inst.id)
+        if inst.storage and not Path(inst.storage).is_absolute():
+            raise ConfigError(f"{label}: storage must be an absolute path")
         if not re.fullmatch(r"[A-Za-z0-9.-]+|[0-9A-Fa-f:]+", inst.host):
             raise ConfigError(f"{label}: host must be a host name or IP address, without https://")
         if not (inst.username and inst.password):

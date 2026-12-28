@@ -24,11 +24,13 @@
 <dialog id="player">
   <video controls playsinline></video>
   <div class="player-bar">
-    <div class="grow"><strong id="p-title"></strong><div id="p-sub" class="muted"></div></div>
-    <button id="p-older" data-t>Older</button>
-    <button id="p-newer" data-t>Newer</button>
-    <a class="button" id="p-download" data-t>Download</a>
-    <button id="p-close" class="primary" data-t>Close</button>
+    <div class="info"><strong id="p-title"></strong><div id="p-sub" class="muted"></div><div id="p-kinds" class="kinds"></div></div>
+    <div class="player-nav">
+      <button id="p-older"><svg class="icon" aria-hidden="true"><use href="static/icons.svg#left"/></svg><span data-t>Older</span></button>
+      <a class="button" id="p-download"><svg class="icon" aria-hidden="true"><use href="static/icons.svg#download"/></svg><span data-t>Download</span></a>
+      <button id="p-newer"><span data-t>Newer</span><svg class="icon" aria-hidden="true"><use href="static/icons.svg#right"/></svg></button>
+    </div>
+    <button id="p-close" class="round"><svg class="icon" aria-hidden="true"><use href="static/icons.svg#close"/></svg></button>
   </div>
   <p id="p-error" class="note bad" data-t hidden>This browser cannot play the recording. Cameras set to “Enhanced” encoding record H.265, which not every browser supports. Download it and play it with VLC, for example.</p>
 </dialog>

@@ -17,6 +17,7 @@ instances:             # one entry per UniFi Protect console
 - id: home             # folder name below storage, do not change later
   name: Home
   enabled: true
+  storage: ''          # folder for this console only, for example /office. Empty means the one above
   host: 192.168.1.1
   port: 443
   username: backup     # local-access-only account

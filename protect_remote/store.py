@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
 import re
 import shutil
@@ -14,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import slug
+
+log = logging.getLogger(__name__)
 
 MARKER = ".protect-remote"
 MIN_FREE = 1 << 30  # keep 1 GiB free, so that a full disk never breaks the host
@@ -30,11 +34,12 @@ CREATE TABLE IF NOT EXISTS clips (
     start REAL NOT NULL,             -- Unix seconds
     end REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',   -- pending, done, failed
-    path TEXT,                       -- relative to the storage folder
+    path TEXT,                       -- relative to root
     size INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_try REAL NOT NULL DEFAULT 0,
     error TEXT,
+    root TEXT,                       -- storage folder that holds the file, which may no longer be the current one
     UNIQUE (instance, event)
 );
 CREATE INDEX IF NOT EXISTS clips_by_status ON clips (status, start);
@@ -47,6 +52,29 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 class StorageError(Exception):
     """Our own disk or mount cannot take recordings right now."""
 
+    space: tuple[int, int] | None = None  # free and total bytes, if it only is full
+
+
+def _open_folder(root: Path) -> list[tuple]:
+    """Mark a folder as mounted and list the recordings in it, as rows for the index. Blocking."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / MARKER).write_text("Marks this folder as mounted. Do not delete.\n")
+    rows = []
+    for folder, _, files in os.walk(root):
+        for file in files:
+            parts = Path(folder, file).relative_to(root).parts
+            match = NAME.fullmatch(file)
+            if not match or len(parts) != 4:
+                continue
+            when, seconds, kinds, camera, event = match.groups()
+            start = datetime.strptime(when, "%Y%m%dT%H%M%S%z").timestamp()
+            size = Path(folder, file).stat().st_size
+            rows.append(
+                (parts[0], event, camera, parts[1], kinds.replace("-", ","), start, start + int(seconds),
+                 "done", "/".join(parts), size, str(root))
+            )  # fmt: skip
+    return rows
+
 
 class Store:
     def __init__(self, db: Path) -> None:
@@ -56,7 +84,11 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        if "root" not in [c["name"] for c in self.db.execute("PRAGMA table_info(clips)")]:  # until 2026-12d
+            self.db.execute("ALTER TABLE clips ADD COLUMN root TEXT")
+            self.db.execute("UPDATE clips SET root=? WHERE status='done'", (self.get("storage") or None,))
         self.root: Path | None = None
+        self.roots: dict[str, Path] = {}  # of consoles with a folder of their own
 
     def close(self) -> None:
         self.db.close()
@@ -73,39 +105,66 @@ class Store:
     def unset(self, key: str) -> None:
         self.db.execute("DELETE FROM meta WHERE key=?", (key,))
 
-    # --- storage folder ---
+    # --- storage folders: one for everything, and others for consoles that have their own ---
 
-    def open_storage(self, path: str) -> None:
-        """Use `path` for recordings. The first time it is marked, and an existing archive is indexed."""
-        self.root = Path(path) if path else None
-        if not self.root or self.get("storage") == path:
-            return
-        try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            (self.root / MARKER).write_text("Marks this folder as mounted. Do not delete.\n")
-        except OSError as err:
-            raise StorageError(f"Cannot write to {path}: {err.strerror}") from err
-        if not self.db.execute("SELECT 1 FROM clips LIMIT 1").fetchone():
-            self.reindex()
-        self.set("storage", path)
+    def root_of(self, instance: str) -> Path | None:
+        """Where new recordings of this console go."""
+        return self.roots.get(instance, self.root)
 
-    def check_mounted(self) -> None:
+    async def open_storage(self, default: str, own: dict[str, str] | None = None, anyway: bool = False) -> None:
+        """Use these folders. The first time one is marked, and recordings that are already in it are indexed.
+
+        If a folder cannot be used, nothing changes, or with `anyway` the others are used and this one stays unmarked.
+        """
+        roots = {instance: Path(path) for instance, path in (own or {}).items() if path}
+        root = Path(default) if default else None
+        wanted = {str(path) for path in [*roots.values(), root] if path}
+        opened = {str(Path(p)) for p in json.loads(self.get("storages", "[]")) or [self.get("storage")] if p}
+        found = {}
+        for path in sorted(wanted - opened):
+            try:
+                found[path] = await asyncio.to_thread(_open_folder, Path(path))
+            except OSError as err:
+                error = StorageError(f"Cannot write to {path}: {err.strerror}")
+                if not anyway:
+                    raise error from err
+                log.error("%s", error)
+                wanted.remove(path)
+        self.root, self.roots = root, roots
+        for path, rows in found.items():
+            self._adopt(Path(path), rows)
+        self.set("storages", json.dumps(sorted(wanted)))
+
+    def _adopt(self, root: Path, rows: list[tuple]) -> None:
+        """Index the recordings found in a folder, e.g. after the server was reinstalled or the folder moved."""
+        self._insert("instance,event,camera,camera_name,kinds,start,end,status,path,size,root", rows)
+        # Known ones are now here, but a folder of another console may just hold an old copy.
+        moved = [(r[8], r[9], r[10], r[0], r[1]) for r in rows if self.root_of(r[0]) == root]
+        self.db.execute("BEGIN")
+        self.db.executemany(
+            "UPDATE clips SET status='done', path=?, size=?, root=?, error=NULL WHERE instance=? AND event=?", moved
+        )
+        self.db.execute("COMMIT")
+
+    def check_mounted(self, root: Path | None) -> None:
         """Without the marker file, a network share is not mounted and we would fill the local disk."""
-        if not self.root:
+        if not root:
             raise StorageError("No storage folder configured")
-        if not (self.root / MARKER).is_file():
+        if not (root / MARKER).is_file():
             raise StorageError(
-                f"{self.root} is not mounted (file {MARKER} is missing). "
+                f"{root} is not mounted (file {MARKER} is missing). "
                 f"If the folder is really meant to be empty, create that file."
             )
 
-    def check_storage(self) -> float:
-        """Raise unless recordings can be written. Returns how much space is free, in percent."""
-        self.check_mounted()
-        usage = shutil.disk_usage(self.root)
+    def check_storage(self, root: Path | None) -> tuple[int, int]:
+        """Raise unless recordings can be written. Returns the free and the total space in bytes."""
+        self.check_mounted(root)
+        usage = shutil.disk_usage(root)
         if usage.free < MIN_FREE:
-            raise StorageError(f"Less than 1 GiB free in {self.root}")
-        return 100 * usage.free / usage.total
+            error = StorageError(f"Less than 1 GiB free in {root}")
+            error.space = usage.free, usage.total
+            raise error
+        return usage.free, usage.total
 
     def clip_path(self, clip: sqlite3.Row) -> str:
         """Self-describing name, so the archive stays usable without this software."""
@@ -114,25 +173,6 @@ class Store:
         name = f"{begin:%Y%m%dT%H%M%S%z}_{round(clip['end'] - clip['start'])}s_{kinds}"
         folder = f"{clip['instance']}/{slug(clip['camera_name']) or clip['camera']}/{begin:%Y-%m-%d}"
         return f"{folder}/{name}_{clip['camera']}_{clip['event']}.mp4"
-
-    def reindex(self) -> int:
-        """Rebuild the index from the files, e.g. after the server was reinstalled."""
-        rows = []
-        for folder, _, files in os.walk(self.root or ""):
-            for file in files:
-                parts = Path(folder, file).relative_to(self.root).parts
-                match = NAME.fullmatch(file)
-                if not match or len(parts) != 4:
-                    continue
-                when, seconds, kinds, camera, event = match.groups()
-                start = datetime.strptime(when, "%Y%m%dT%H%M%S%z").timestamp()
-                size = Path(folder, file).stat().st_size
-                rows.append(
-                    (parts[0], event, camera, parts[1], kinds.replace("-", ","), start, start + int(seconds),
-                     "done", "/".join(parts), size)
-                )  # fmt: skip
-        self._insert("instance,event,camera,camera_name,kinds,start,end,status,path,size", rows)
-        return len(rows)
 
     def _insert(self, columns: str, rows: Iterable[tuple]) -> int:
         marks = ",".join("?" * len(columns.split(",")))
@@ -156,8 +196,11 @@ class Store:
         )
         return next((r for r in rows if r["id"] not in busy), None)
 
-    def done(self, clip: int, path: str, size: int) -> None:
-        self.db.execute("UPDATE clips SET status='done', path=?, size=?, error=NULL WHERE id=?", (path, size, clip))
+    def done(self, clip: int, root: Path, path: str, size: int) -> None:
+        self.db.execute(
+            "UPDATE clips SET status='done', root=?, path=?, size=?, error=NULL WHERE id=?",
+            (str(root), path, size, clip),
+        )
 
     def failed(self, clip: sqlite3.Row, error: str, max_attempts: int) -> None:
         """Wait 1, 2, 4, ... minutes between attempts, then give up until someone presses retry."""
@@ -200,21 +243,35 @@ class Store:
             return []
         cutoff = min(self.newest(instance), time.time()) - days * 86400
         return self.db.execute(
-            "SELECT id, path FROM clips WHERE instance=? AND end<? LIMIT 1000", (instance, cutoff)
+            "SELECT id, root, path FROM clips WHERE instance=? AND end<?", (instance, cutoff)
         ).fetchall()
 
     async def prune(self, instance: str, days: float) -> int:
         """Delete expired recordings. Files go first, so a failure is simply repeated next time."""
-        old = self.expired(instance, days)
-        if old:
-            await asyncio.to_thread(self._delete_files, [c["path"] for c in old if c["path"]])
-            self.db.executemany("DELETE FROM clips WHERE id=?", [(c["id"],) for c in old])
-        return len(old)
+        by_root: dict[str | None, list[sqlite3.Row]] = {}
+        for clip in self.expired(instance, days):
+            by_root.setdefault(clip["root"], []).append(clip)
+        count, error = 0, None
+        for root, old in by_root.items():
+            for part in (old[i : i + 1000] for i in range(0, len(old), 1000)):
+                try:
+                    if files := [c["path"] for c in part if c["path"]]:
+                        await asyncio.to_thread(self._delete_files, Path(root) if root else None, files)
+                except (StorageError, OSError) as err:  # a former folder that is gone must not stop the others
+                    error = err
+                    break
+                self.db.executemany("DELETE FROM clips WHERE id=?", [(c["id"],) for c in part])
+                count += len(part)
+        if count:
+            log.info("[%s] removed %d expired clips", instance, count)
+        if error:
+            raise error
+        return count
 
-    def _delete_files(self, paths: list[str]) -> None:
-        self.check_mounted()
+    def _delete_files(self, root: Path | None, paths: list[str]) -> None:
+        self.check_mounted(root)
         for path in paths:
-            file = self.root / path
+            file = root / path
             file.unlink(missing_ok=True)
             for folder in list(file.parents)[:2]:  # day, camera
                 try:
@@ -300,6 +357,25 @@ class Store:
         row = self.db.execute(f"SELECT min(start), max(start) FROM clips WHERE {where}", args).fetchone()  # noqa: S608
         return row[0] or 0.0, row[1] or 0.0
 
+    def usage(self, instance: str) -> dict[str, list[dict[str, Any]]]:
+        """Bytes per camera and per kind of event. Clips with several kinds count as "several", so sums are right."""
+        rows = self.db.execute(
+            "SELECT camera, camera_name, kinds, sum(size) AS size, max(start) FROM clips "
+            "WHERE instance=? AND status='done' GROUP BY camera, kinds ORDER BY 5",
+            (instance,),
+        ).fetchall()
+        cameras: dict[str, dict[str, Any]] = {}
+        kinds: dict[str, int] = {}
+        for row in rows:  # the newest name of a camera comes last
+            size = cameras.get(row["camera"], {"size": 0})["size"] + row["size"]
+            cameras[row["camera"]] = {"id": row["camera"], "name": row["camera_name"], "size": size}
+            kind = "several" if "," in row["kinds"] else row["kinds"]
+            kinds[kind] = kinds.get(kind, 0) + row["size"]
+        return {"camera": list(cameras.values()), "kind": [{"id": k, "size": n} for k, n in kinds.items()]}
+
+    def locate(self, clip: sqlite3.Row) -> Path:
+        return Path(clip["root"] or "/", clip["path"])
+
     def file(self, clip_id: int) -> Path | None:
-        row = self.db.execute("SELECT path FROM clips WHERE id=? AND status='done'", (clip_id,)).fetchone()
-        return self.root / row[0] if row and self.root else None
+        row = self.db.execute("SELECT root, path FROM clips WHERE id=? AND status='done'", (clip_id,)).fetchone()
+        return self.locate(row) if row else None

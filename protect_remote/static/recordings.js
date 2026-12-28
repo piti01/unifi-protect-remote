@@ -24,6 +24,8 @@ const query = (period) => {
   return new URLSearchParams(Object.entries(values).filter(([, v]) => v));
 };
 
+const tags = (clip) => clip.kinds.split(",").map((k) => h("span", { className: "tag", title: kindName(k) }, icon(k), h("span", {}, kindName(k))));
+
 /** Show another console, from its newest recordings on. */
 function choose(id) {
   Object.assign(filter, { instance: id, camera: "" });
@@ -231,7 +233,7 @@ export async function recordingsPage(main) {
       onchange: (e) => { e.target.checked ? selected.set(clip.id, clip) : selected.delete(clip.id); drawBar(); } }),
     h("button", { className: "play", title: t("Play") }, icon("play"), time(clip.start)),
     h("span", { className: "name" }, clip.camera_name),
-    h("span", { className: "kinds" }, clip.kinds.split(",").map((k) => h("span", { className: "tag", title: kindName(k) }, icon(k), h("span", {}, kindName(k))))),
+    h("span", { className: "kinds" }, tags(clip)),
     h("span", { className: "muted num" }, duration(clip.end - clip.start)),
     h("span", { className: "muted num" }, size(clip.size)),
     h("a", { className: "round", title: t("Download"), ariaLabel: t("Download"), href: `api/clips/${clip.id}/video?download=1`,
@@ -304,7 +306,9 @@ function play(index) {
   const url = `api/clips/${clip.id}/video`;
   $("p-error").hidden = true;
   $("p-title").textContent = clip.camera_name;
-  $("p-sub").textContent = `${day(clip.start)}, ${time(clip.start)} · ${clip.kinds.split(",").map(kindName).join(", ")}`;
+  $("p-sub").textContent = `${format(clip.start, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}, ${time(clip.start)} · ${duration(clip.end - clip.start)}`;
+  $("p-kinds").replaceChildren(...tags(clip));
+  $("p-close").title = $("p-close").ariaLabel = t("Close");
   $("p-download").href = url + "?download=1";
   $("p-newer").disabled = index === 0;
   $("p-older").disabled = index === clips.length - 1;

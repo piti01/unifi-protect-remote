@@ -24,7 +24,7 @@ def fast(monkeypatch):
 @pytest.fixture
 def archive(tmp_path):
     s = Store(tmp_path / "state" / "index.db")
-    s.open_storage(str(tmp_path / "videos"))
+    asyncio.run(s.open_storage(str(tmp_path / "videos")))
     yield s
     s.close()
 

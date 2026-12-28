@@ -13,6 +13,7 @@ writes it. A pull request that breaks one is not merged. `tests/test_interface.p
 3. **Units stand behind the field**, never in the name: "Keep recordings [30] days", not "Keep recordings, days". ✓
 4. **Group by tabs, do not stack.** The settings of a console are tabs made with `segments()`, centered above their content. A new setting goes into
    the tab it belongs to. Do not add folding sections; only consoles and cameras, which are lists, fold.
+   On a phone, the tabs are one row of icons with one word each, and the full name stands above the content.
 5. **Reuse what is there:** `.card`, `.fields`, `.segments`, `.pills`, `.note`, `.actions`, `onOff()`. Write new CSS
    only if none of them fits.
 6. **Colors come from the variables** at the top of `style.css`, so that light and dark both work. No colors and no
@@ -36,9 +37,13 @@ writes it. A pull request that breaks one is not merged. `tests/test_interface.p
 15. **One cause, one e-mail**, a reminder once a day, and an all-clear only when it is really resolved. A value that
     moves around its limit must not send an e-mail each time.
 
+16. **Consoles are independent.** Storage, its limits and its alerts are checked and shown for each console, because they
+    may belong to different people. A problem of one never delays or hides anything of another.
+
 ## Before you are done
 
 - Look at the change in a browser, on a wide window and at 375 pixels, light and dark, in English and German.
   `tests/fake_protect.py` provides a console.
 - Open the setup assistant as well: it uses the same forms.
 - Save, reload, and check that the value is still there.
+- Render the animation in the README again if it shows what you changed, see [animation.md](animation.md).

@@ -8,15 +8,15 @@ from protect_remote.store import MARKER, StorageError, Store
 DAY = 86400
 
 
-def add_done(store, event, age_days, instance="home", kinds="motion", camera="cam1"):
+def add_done(store, event, age_days, instance="home", kinds="motion", camera="cam1", size=5):
     start = float(int(time.time() - age_days * DAY))
     store.add([(instance, event, camera, "Front Door", kinds, start, start + 10, 0)])
     clip = store.db.execute("SELECT * FROM clips WHERE event=?", (event,)).fetchone()
-    path = store.clip_path(clip)
-    file = store.root / path
+    path, root = store.clip_path(clip), store.root_of(instance)
+    file = root / path
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(b"video")
-    store.done(clip["id"], path, 5)
+    store.done(clip["id"], root, path, size)
     return file
 
 
@@ -62,12 +62,12 @@ def test_future_timestamps_do_not_expire_everything(archive):
 
 
 def test_unmounted_share_is_noticed(archive):
-    archive.check_storage()
+    archive.check_storage(archive.root)
     file = add_done(archive, "old", 40)
     add_done(archive, "new", 1)
     (archive.root / MARKER).unlink()
     with pytest.raises(StorageError, match="not mounted"):
-        archive.check_storage()
+        archive.check_storage(archive.root)
     with pytest.raises(StorageError):
         asyncio.run(archive.prune("home", 30))
     assert file.exists()
@@ -77,9 +77,9 @@ def test_unmounted_share_is_noticed(archive):
 def test_marker_is_not_recreated_after_restart(archive, tmp_path):
     (archive.root / MARKER).unlink()
     again = Store(tmp_path / "state" / "index.db")
-    again.open_storage(str(archive.root))
+    asyncio.run(again.open_storage(str(archive.root)))
     with pytest.raises(StorageError):
-        again.check_storage()
+        again.check_storage(again.root)
 
 
 def test_index_is_rebuilt_from_files(archive, tmp_path):
@@ -88,7 +88,7 @@ def test_index_is_rebuilt_from_files(archive, tmp_path):
     (archive.root / "home" / "notes.txt").write_text("ignore me")
     before = [tuple(r)[1:8] for r in archive.clips({})]
     fresh = Store(tmp_path / "other" / "index.db")
-    fresh.open_storage(str(archive.root))
+    asyncio.run(fresh.open_storage(str(archive.root)))
     after = [tuple(r)[1:8] for r in fresh.clips({})]
     assert [r[:3] + r[4:] for r in after] == [r[:3] + r[4:] for r in before]
     assert fresh.file(1).exists()
@@ -104,3 +104,68 @@ def test_filters(archive):
     assert archive.count({"camera": "cam9"})[0] == 1
     assert archive.count({"since": time.time() - 2 * DAY})[0] == 1
     assert archive.count({"until": time.time() - 2 * DAY})[0] == 1
+
+
+def test_a_console_can_have_its_own_folder(archive, tmp_path):
+    shared, own = str(archive.root), str(tmp_path / "office")
+    before = add_done(archive, "old", 40, "office")
+    asyncio.run(archive.open_storage(shared, {"office": own, "home": ""}))
+    after = add_done(archive, "new", 1, "office")
+    home = add_done(archive, "h", 1)
+    assert after.is_relative_to(own)
+    assert home.is_relative_to(shared)
+    assert {archive.file(c["id"]) for c in archive.clips({"instance": "office"})} == {before, after}
+    # The former folder is gone. That must neither touch its index nor stop the clean-up of the new one.
+    late = add_done(archive, "late", 35, "office")
+    (tmp_path / "videos" / MARKER).unlink()
+    with pytest.raises(StorageError, match="not mounted"):
+        asyncio.run(archive.prune("office", 30))
+    assert (before.exists(), late.exists(), after.exists()) == (True, False, True)
+    archive.check_storage(archive.root_of("office"))
+
+
+def test_a_folder_that_moved_is_found_again(archive, tmp_path):
+    add_done(archive, "a", 1)
+    office = add_done(archive, "b", 1, "office")
+    asyncio.run(archive.open_storage(str(archive.root), {"office": str(tmp_path / "own")}))
+    archive.root.rename(tmp_path / "moved")
+    asyncio.run(archive.open_storage(str(tmp_path / "moved"), {"office": str(tmp_path / "own")}))
+    found = {c["instance"]: archive.locate(c) for c in archive.clips({})}
+    assert found["home"].is_relative_to(tmp_path / "moved")
+    assert found["home"].exists()
+    assert found["office"] == office  # an old copy elsewhere does not take over
+
+
+def test_a_bad_folder_changes_nothing_or_only_itself(archive, tmp_path):
+    before = archive.root
+    bad = {"home": "/dev/null/x", "office": str(tmp_path / "own")}
+    with pytest.raises(StorageError, match="Cannot write to /dev/null/x"):
+        asyncio.run(archive.open_storage(str(before), bad))
+    assert archive.root_of("home") == before
+    asyncio.run(archive.open_storage(str(before), bad, anyway=True))
+    archive.check_storage(archive.root_of("office"))
+    with pytest.raises((StorageError, OSError)):
+        archive.check_storage(archive.root_of("home"))
+
+
+def test_index_of_an_older_version_is_upgraded(archive, tmp_path):
+    file = add_done(archive, "a", 1)
+    archive.db.execute("ALTER TABLE clips DROP COLUMN root")
+    archive.unset("storages")
+    archive.set("storage", archive.root)
+    (archive.root / MARKER).unlink()
+    again = Store(tmp_path / "state" / "index.db")
+    asyncio.run(again.open_storage(str(archive.root)))
+    assert again.file(1) == file
+    with pytest.raises(StorageError):  # the folder was in use before, so the marker is not made again
+        again.check_storage(again.root)
+
+
+def test_usage_adds_up(archive):
+    add_done(archive, "a", 3, kinds="person,vehicle", size=1)
+    add_done(archive, "b", 2, kinds="person", size=10)
+    add_done(archive, "c", 1, kinds="person", camera="cam2", size=100)
+    add_done(archive, "d", 1, "office", size=1000)
+    usage = archive.usage("home")
+    assert {c["id"]: c["size"] for c in usage["camera"]} == {"cam1": 11, "cam2": 100}
+    assert {k["id"]: k["size"] for k in usage["kind"]} == {"several": 1, "person": 110}

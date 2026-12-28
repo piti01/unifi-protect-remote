@@ -20,6 +20,8 @@ python3 -m venv .venv && .venv/bin/pip install -q -e '.[dev]'   # only if .venv 
 2. **Dependencies.** Run the check of the `dependencies` skill. Tell the user about findings before you go on.
 3. **Changelog.** Compare `git log <last tag>..HEAD` with `## Unreleased` in `CHANGELOG.md`. Add what users will
    notice, in plain English, and commit it. The release fails if that section is empty.
+   If `protect_remote/static` changed visibly since `docs/animation.webp` was last rendered, render it again, see
+   `docs/animation.md`.
 4. **Build.** `.venv/bin/python .claude/skills/release/release.py build`
    - refuses a dirty working tree or a branch other than `main`
    - runs lint, format check and all tests

@@ -60,6 +60,7 @@ def test_broken_file_is_reported_and_kept(tmp_path):
         ({"fingerprint": "abc"}, "SHA-256"),
         ({"tls": "maybe"}, "tls must be"),
         ({"port": 0}, "invalid port"),
+        ({"storage": "videos"}, "storage must be an absolute path"),
     ],
 )
 def test_mistakes_are_named(change, message):

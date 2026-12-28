@@ -265,9 +265,10 @@ class Worker:
             self._hold = time.monotonic() + min(600, 5 * 2 ** min(self._trouble, 8))
 
     async def download(self, clip) -> None:
-        await asyncio.to_thread(self.store.check_storage)
+        root = self.store.root_of(self.inst.id)
+        await asyncio.to_thread(self.store.check_storage, root)
         path = self.store.clip_path(clip)
-        final: Path = self.store.root / path
+        final: Path = root / path
         part = final.with_suffix(".part")
         await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
         try:
@@ -276,7 +277,7 @@ class Worker:
         except BaseException:
             await asyncio.to_thread(part.unlink, missing_ok=True)
             raise
-        self.store.done(clip["id"], path, size)
+        self.store.done(clip["id"], root, path, size)
         log.info("[%s] saved %s (%.1f MB)", self.inst.id, path, size / 1e6)
 
 
