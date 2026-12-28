@@ -1,8 +1,12 @@
 // The settings page and the setup assistant.
-import { act, api, cameras, h, icon, kindName, lang, number, segments, t, toast } from "./ui.js";
+import { act, api, cameras, h, icon, kindName, lang, segments, t, toast } from "./ui.js";
+
+/** One line of a form: what it is on the left, the controls on the right. */
+const line = (tag, label, hint, ...controls) => h(tag, { className: "field" },
+  h("span", {}, label, hint && h("small", {}, hint)), h("span", { className: "control" }, ...controls));
 
 /** Labelled input bound to obj[key]. */
-function field(obj, key, label, { type = "text", hint, wide, options, ...attrs } = {}) {
+function field(obj, key, label, { type = "text", hint, unit, options, ...attrs } = {}) {
   const read = (el) => {
     if (type === "number") return el.value === "" ? 0 : Number(el.value);
     if (type === "emails") return el.value.split(/[\s,;]+/).filter(Boolean);
@@ -21,7 +25,7 @@ function field(obj, key, label, { type = "text", hint, wide, options, ...attrs }
       if (obj.has_password) input.placeholder = t("stored, leave empty to keep");
     }
   }
-  return h("label", { className: "field" + (wide ? " wide" : "") }, label, input, hint && h("small", {}, hint));
+  return line("label", label, hint, input, unit);
 }
 
 const onOff = (checked, onchange, label) => h("input", { type: "checkbox", className: "switch", role: "switch", checked, ariaLabel: label,
@@ -136,19 +140,37 @@ function cameraForm(inst, kinds) {
 }
 
 const rangeForm = (inst) => h("div", { className: "fields" },
-  field(inst, "backfill_days", t("Fetch existing recordings, days back"), { type: "number", hint: t("On first contact and after changes") }),
-  field(inst, "retention_days", t("Keep recordings, days"), { type: "number", hint: t("0 keeps everything. Counted from the newest recording, so nothing expires after a console is lost.") }));
+  field(inst, "backfill_days", t("Fetch existing recordings"), { type: "number", unit: t("days back"), hint: t("On first contact and after changes") }),
+  field(inst, "retention_days", t("Keep recordings"), { type: "number", unit: t("days"), hint: t("0 keeps everything. Counted from the newest recording, so nothing expires after a console is lost.") }));
 
 const loadForm = (inst) => h("div", { className: "fields" },
   field(inst, "parallel_downloads", t("Parallel downloads"), { type: "number", min: 1, max: 16, step: 1, hint: t("Set 1 if the console is at its limit") }),
-  field(inst, "max_mbit", t("Bandwidth limit, Mbit/s"), { type: "number", hint: t("For all downloads of this console together. 0 is unlimited.") }),
-  field(inst, "pause_seconds", t("Pause between downloads, seconds"), { type: "number" }),
-  field(inst, "poll_seconds", t("Regular check, seconds"), { type: "number", hint: t("Safety net. New events are reported live.") }));
+  field(inst, "max_mbit", t("Bandwidth limit"), { type: "number", unit: "Mbit/s", hint: t("For all downloads of this console together. 0 is unlimited.") }),
+  field(inst, "pause_seconds", t("Pause between downloads"), { type: "number", unit: t("seconds"), hint: t("Gives the console time to breathe") }),
+  field(inst, "poll_seconds", t("Look for new recordings every"), { type: "number", unit: t("seconds"), hint: t("Safety net. New events are reported live.") }));
 
-const alertForm = (inst) => h("div", { className: "fields" },
-  field(inst.alerts, "to", t("Send alerts to"), { type: "emails", wide: true, placeholder: "you@example.com, admin@example.com" }),
-  field(inst.alerts, "no_video_hours", t("No new recordings for, hours"), { type: "number", hint: t("0 turns this alert off") }),
-  field(inst.alerts, "offline_minutes", t("No connection for, minutes"), { type: "number", hint: t("0 turns this alert off") }));
+/** The recipients, and one line per alert with a switch and, where it has one, its limit. */
+function alertForm(inst, defaults) {
+  const { alerts } = inst;
+  const alert = (kind, label, hint, key, before, unit) => {
+    // A limit of 0 turns an alert off as well, which older configurations use.
+    const on = () => alerts.send.includes(kind) && (!key || alerts[key] > 0);
+    const limit = key && h("input", { type: "number", min: 0, step: "any", ariaLabel: label, value: alerts[key], disabled: !on(),
+      oninput: (e) => (alerts[key] = Number(e.target.value)) });
+    return line("div", label, hint, key && h("span", { className: "before" }, before), limit, key && unit, onOff(on(), (wanted) => {
+      toggle(alerts.send, kind, wanted);
+      if (!key) return;
+      if (wanted && !alerts[key]) limit.value = alerts[key] = defaults.alerts[key];
+      limit.disabled = !wanted;
+    }, label));
+  };
+  return h("div", { className: "fields" },
+    field(alerts, "to", t("Send alerts to"), { type: "emails", placeholder: "you@example.com", hint: t("Several addresses are separated by commas. Without one, this console sends no e-mails.") }),
+    alert("offline", t("Connection lost"), t("The console does not answer."), "offline_minutes", t("after"), t("minutes")),
+    alert("no_video", t("No new recordings"), t("Choose a longer time for quiet places."), "no_video_hours", t("after"), t("hours")),
+    alert("low_space", t("Storage almost full"), t("An early warning, the backup continues. The storage bar in the status changes color, too."), "low_space_percent", t("at"), t("% free")),
+    alert("storage", t("Storage problem"), t("The folder is full, missing or does not respond. The backup has stopped.")));
+}
 
 function smtpForm(cfg) {
   const smtp = cfg.smtp;
@@ -161,18 +183,20 @@ function smtpForm(cfg) {
       field(smtp, "username", t("Username"), { autocomplete: "off", hint: t("Empty for servers without login") }),
       field(smtp, "password", t("Password"), { type: "password" }),
       field(smtp, "sender", t("From address"), { placeholder: "backup@example.com" }),
-      field(cfg, "language", t("Language of e-mails"), { options: { en: "English", de: "Deutsch" } })),
-    h("div", { className: "actions" }, h("input", { type: "email", ariaLabel: t("Test recipient"), placeholder: t("Test recipient"), value: probe.to, oninput: (e) => (probe.to = e.target.value) }),
-      h("button", { onclick: act(async () => { await api("test-mail", "POST", { smtp, to: probe.to }); toast(t("Test e-mail sent.")); }) }, t("Send test"))));
+      field(cfg, "language", t("Language of e-mails"), { options: { en: "English", de: "Deutsch" } }),
+      line("div", t("Send a test e-mail"), t("Uses the values above, saved or not"),
+        h("input", { type: "email", ariaLabel: t("Test recipient"), placeholder: t("Test recipient"), value: probe.to, oninput: (e) => (probe.to = e.target.value) }),
+        h("button", { onclick: act(async () => { await api("test-mail", "POST", { smtp, to: probe.to }); toast(t("Test e-mail sent.")); }) }, t("Send test")))));
 }
 
-const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "storage", t("Folder for recordings"), { wide: true, placeholder: "/backup",
+const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "storage", t("Folder for recordings"), { placeholder: "/backup",
   hint: t("Absolute path on this server: a local disk or an SMB/NFS share that is already mounted") }));
 
 // --- settings page ---
 
 // Unsaved changes survive a visit to another page or a change of the language.
 let draft = null;
+const tabs = {}; // console id -> the part of its settings that is open
 const plain = (cfg) => JSON.stringify(cfg, (key, value) => (key === "known_cameras" || (key === "password" && !value) ? undefined : value));
 const dirty = () => !!draft && plain(draft.cfg) !== plain(draft.saved);
 addEventListener("beforeunload", (e) => { if (dirty()) e.preventDefault(); });
@@ -198,15 +222,6 @@ export async function settingsPage(main, opened = null) {
 
   const card = (inst) => {
     const connection = connectionForm(inst);
-    const part = (title, brief, open, ...content) => {
-      const text = h("span", { className: "muted" });
-      const box = h("details", { className: "part", open }, h("summary", {}, h("strong", {}, title), text), ...content);
-      const draw = () => (text.textContent = brief());
-      box.addEventListener("input", draw);
-      box.addEventListener("change", draw);
-      draw();
-      return box;
-    };
     const remove = act(async () => {
       if (!confirm(t("Remove {name}? The backup stops at once. Its recordings are kept.", { name: inst.name }))) return;
       await api("instances/" + inst.id, "DELETE");
@@ -214,22 +229,25 @@ export async function settingsPage(main, opened = null) {
       toast(t("{name} was removed. Its recordings are kept.", { name: inst.name }));
       await settingsPage(main);
     });
-    const days = (n) => (n ? t("{n} days", { n: number(n, 1) }) : t("everything"));
+    const about = (text) => h("p", { className: "muted" }, text);
+    const parts = {
+      cameras: [t("Cameras and events"), () => [cameraForm(inst, kinds)]],
+      keep: [t("Retention"), () => [about(t("Which recordings are fetched, and when they are deleted here.")), rangeForm(inst)]],
+      alerts: [t("E-mail alerts"), () => [about(t("Switched-off alerts send no e-mail, but still show up in the status.")), alertForm(inst, cfg.defaults)]],
+      speed: [t("Download speed"), () => [about(t("How much the backup may use of the console and the network.")), loadForm(inst)]],
+      login: [t("Address and login"), () => [about(t("How this server reaches the console.")), connection.node,
+        h("div", { className: "actions" },
+          h("button", { onclick: act(async () => { await connection.submit(() => testConnection(inst)); update(); }) }, t("Test connection")),
+          h("button", { className: "danger", onclick: remove }, icon("trash"), t("Remove console")))]],
+    };
+    const panel = h("div", { className: "panel" });
+    const show = (key) => { tabs[inst.id] = key; panel.replaceChildren(...parts[key][1]()); };
+    const current = tabs[inst.id] || "cameras";
+    show(current);
     const box = h("details", { className: "card console", open: opened?.includes(inst.id) ?? cfg.instances.length === 1 },
       h("summary", {}, onOff(inst.enabled, (on) => (inst.enabled = on), t("Backup of {name} is active", { name: inst.name })),
         h("strong", { className: "name" }, inst.name), h("span", { className: "muted" }, inst.host)),
-      part(t("Cameras and events"), () => {
-        const off = (inst.known_cameras || []).filter((c) => inst.cameras.ids.includes(c.id) !== (inst.cameras.mode === "include")).length;
-        return t("{n} of {cameras}", { n: (inst.known_cameras || []).length - off, cameras: cameras((inst.known_cameras || []).length) });
-      }, true, cameraForm(inst, kinds)),
-      part(t("Time range"), () => t("keep {time}", { time: days(inst.retention_days) }), false, rangeForm(inst)),
-      part(t("E-mail alerts"), () => inst.alerts.to.join(", ") || t("off"), false, alertForm(inst)),
-      part(t("Load on the console"), () => t("{n} parallel, {limit}", { n: inst.parallel_downloads,
-        limit: inst.max_mbit ? `${number(inst.max_mbit, 1)} Mbit/s` : t("unlimited") }), false, loadForm(inst)),
-      part(t("Connection"), () => `${inst.username}@${inst.host}`, false, connection.node,
-        h("div", { className: "actions" },
-          h("button", { onclick: act(async () => { await connection.submit(() => testConnection(inst)); update(); }) }, t("Test connection")))),
-      h("div", { className: "actions" }, h("button", { className: "danger", onclick: remove }, icon("trash"), t("Remove console"))));
+      segments(Object.entries(parts).map(([key, [title]]) => [key, title]), current, show), panel);
     box.dataset.id = inst.id;
     return box;
   };
@@ -296,7 +314,7 @@ export async function setupPage(main) {
     [t("Choose a storage folder"), () => [storageForm(cfg)]],
     [t("Set up e-mail alerts"), () => [
       h("p", { className: "muted" }, t("Optional. You are told when the console is unreachable, recordings stop or the storage fails.")),
-      smtpForm(cfg), h("h3", {}, t("When and to whom")), alertForm(inst)]],
+      smtpForm(cfg), h("h3", {}, t("When and to whom")), alertForm(inst, cfg.defaults)]],
   ];
   const next = act(async () => {
     if (setup.step === 0 && setup.tested !== address()) {

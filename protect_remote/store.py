@@ -99,11 +99,13 @@ class Store:
                 f"If the folder is really meant to be empty, create that file."
             )
 
-    def check_storage(self) -> None:
-        """Raise unless recordings can be written."""
+    def check_storage(self) -> float:
+        """Raise unless recordings can be written. Returns how much space is free, in percent."""
         self.check_mounted()
-        if shutil.disk_usage(self.root).free < MIN_FREE:
+        usage = shutil.disk_usage(self.root)
+        if usage.free < MIN_FREE:
             raise StorageError(f"Less than 1 GiB free in {self.root}")
+        return 100 * usage.free / usage.total
 
     def clip_path(self, clip: sqlite3.Row) -> str:
         """Self-describing name, so the archive stays usable without this software."""

@@ -61,7 +61,7 @@ If you store recordings elsewhere, change `ReadWritePaths` in the service file, 
 3. Reach the console from the server through a **VPN**, such as WireGuard. Do not expose the console to the internet.
 
 The first connection remembers the console's certificate. If it changes later, the service refuses to send the
-password until you confirm the new certificate under *Settings → Connection → Test connection*, then *Save*. If your
+password until you confirm the new certificate under *Settings → Address and login → Test connection*, then *Save*. If your
 console changes its certificate often, set *Certificate check* to *Skip* (`tls: skip`), preferably only within a VPN.
 
 ## Configuration
@@ -92,7 +92,11 @@ settings stops its backup at once and keeps its recordings, which then no longer
 | --- | --- |
 | Connection lost | The console has not answered for `offline_minutes`. |
 | No new recordings | The newest recording is older than `no_video_hours`. Raise this for quiet places. |
+| Storage almost full | Only `low_space_percent` of the storage is free, 10 by default. The backup continues, and the storage bar in the status changes color. |
 | Storage problem | The share is not mounted, the disk is full or does not respond. |
+
+Each console has its own recipients, and `send` chooses its e-mails; all are on by default. The status and `/healthz`
+show problems even if their e-mail is switched off.
 
 You get one mail per problem, a reminder once a day and a mail when it is resolved. A dead server cannot send mail,
 so let a monitoring service check `http://<server>:8080/healthz`: it answers `{"ok": true}` when all is well.

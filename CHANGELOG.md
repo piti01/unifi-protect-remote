@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- E-mail alerts can be switched on and off one by one for each console (`alerts.send`). All are on by default.
+- New alert when storage space runs low, by default when only 10% is free (`alerts.low_space_percent`). The storage bar
+  in the status changes color at the same limit. `/healthz` reports it as a problem, too.
+- The settings of a console are divided into tabs, with clearer names and evenly aligned fields.
+- Fixed: "No new recordings" was reported as resolved when the connection to the console was lost.
+
 ## 2026-12a
 
 - The web interface and e-mails are available in English and German. The interface follows the browser and can be

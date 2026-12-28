@@ -27,6 +27,12 @@ def test_round_trip_keeps_values_and_is_private(tmp_path):
     assert [p.name for p in file.parent.iterdir()] == ["config.yaml"]
 
 
+def test_all_alerts_are_on_for_older_files():
+    old = config.parse({"instances": [INSTANCE | {"alerts": {"to": ["a@b.c"], "no_video_hours": 0}}]}).instances[0]
+    assert old.alerts.send == config.ALERT_KINDS
+    assert (old.alerts.no_video_hours, old.alerts.low_space_percent) == (0, 10)
+
+
 def test_broken_file_is_reported_and_kept(tmp_path):
     file = tmp_path / "config.yaml"
     file.write_text("instances: [")
@@ -50,6 +56,7 @@ def test_broken_file_is_reported_and_kept(tmp_path):
         ({"retention_days": "30"}, "expected a number"),
         ({"enabled": "no"}, "true or false"),
         ({"alerts": {"to": ["a@b.c\nBcc: x@y.z"]}}, "invalid e-mail"),
+        ({"alerts": {"send": ["ofline"]}}, "unknown alerts ofline"),
         ({"fingerprint": "abc"}, "SHA-256"),
         ({"tls": "maybe"}, "tls must be"),
         ({"port": 0}, "invalid port"),

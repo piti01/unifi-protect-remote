@@ -24,8 +24,14 @@ GRACE = 900  # after a start, give the backlog time before complaining about mis
 TITLES = {
     "offline": "Connection to UniFi Protect lost",
     "no_video": "No new recordings",
+    "low_space": "Storage space is running low",
     "storage": "Recordings cannot be stored",
 }
+EXPLANATIONS = {
+    "no_video": "Either nothing happened in front of the cameras, or recording or the backup is broken.",
+    "low_space": "Recordings are still being backed up. The backup stops when less than 1 GiB is free.",
+}
+HIDDEN_BY = {"no_video": "offline", "low_space": "storage"}  # one cause, one mail
 
 
 def send_mail(smtp: Smtp, to: list[str], subject: str, body: str) -> None:
@@ -50,11 +56,16 @@ def send_mail(smtp: Smtp, to: list[str], subject: str, body: str) -> None:
         server.send_message(msg)
 
 
-def problems(worker: Worker, store: Store, started: float, storage: str) -> dict[str, str]:
-    """Current problems of one console as kind -> explanation."""
+def problems(worker: Worker, store: Store, started: float, storage: str, free: float = 100) -> dict[str, str]:
+    """Current problems of one console as kind -> explanation. `free` is the free storage space in percent."""
     inst, now, found = worker.inst, time.time(), {}
     if storage or worker.storage_error:
         found["storage"] = storage or worker.storage_error
+    elif limit := inst.alerts.low_space_percent:
+        # New recordings and the clean-up move the free space around the limit. Without a margin, each time is a mail.
+        margin = 1 if store.get(worker.key("alert:low_space")) else 0
+        if free <= limit + margin:
+            found["low_space"] = f"Free storage space: {free:.0f}%. The alert is set to {limit:g}%."
 
     contact = float(store.get(worker.key("contact"), "0"))
     # Time during which this program was not running does not count as an outage of the console.
@@ -67,7 +78,7 @@ def problems(worker: Worker, store: Store, started: float, storage: str) -> dict
         store.set(worker.key("since"), now)
     elif (
         inst.alerts.no_video_hours
-        and "offline" not in found  # one cause, one mail
+        and "offline" not in found
         and now - started > GRACE
         and now - since > inst.alerts.no_video_hours * 3600
     ):
@@ -82,12 +93,15 @@ async def notify(worker: Worker, store: Store, cfg: Config, found: dict[str, str
         return
     for kind, title in TITLES.items():
         key = worker.key(f"alert:{kind}")
+        if kind not in inst.alerts.send:
+            store.unset(key)
+            continue
+        if HIDDEN_BY.get(kind) in found:
+            continue  # we cannot tell whether it is resolved
         sent = float(store.get(key, "0"))
         if kind in found and now - sent > REMIND:
             subject, lines = title, [title, "", found[kind], ""]
-            lines += ["Recordings of this console are currently NOT being backed up."] if kind != "no_video" else [
-                "Either nothing happened in front of the cameras, or recording or the backup is broken."
-            ]  # fmt: skip
+            lines += [EXPLANATIONS.get(kind, "Recordings of this console are currently NOT being backed up.")]
         elif kind not in found and sent:
             subject = f"Resolved: {title}"
             lines = [subject]

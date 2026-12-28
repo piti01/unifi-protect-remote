@@ -17,6 +17,7 @@ EVENT_KINDS = [
     "motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring", "continuous",
 ]  # fmt: skip
 DEFAULT_KINDS = [k for k in EVENT_KINDS if k != "continuous"]
+ALERT_KINDS = ["offline", "no_video", "low_space", "storage"]
 LANGUAGES = ["en", "de"]
 
 
@@ -46,8 +47,10 @@ class Cameras:
 @dataclass
 class Alerts:
     to: list[str] = field(default_factory=list)
+    send: list[str] = field(default_factory=lambda: list(ALERT_KINDS))  # the others only show up in the status
     no_video_hours: float = 24  # 0 disables
     offline_minutes: float = 15  # 0 disables
+    low_space_percent: float = 10  # 0 disables
 
 
 @dataclass
@@ -180,6 +183,9 @@ def parse(data: Any) -> Config:
             raise ConfigError(f"{label}: unknown events {', '.join(sorted(bad))}")
         if any("@" not in a or re.search(r"[\s,<>]", a) for a in inst.alerts.to):
             raise ConfigError(f"{label}: alerts.to contains an invalid e-mail address")
+        if bad := set(inst.alerts.send) - set(ALERT_KINDS):
+            raise ConfigError(f"{label}: unknown alerts {', '.join(sorted(bad))}")
+        inst.alerts.low_space_percent = min(100, inst.alerts.low_space_percent)
         # Protects the console from a typo such as poll_seconds: 0.
         inst.poll_seconds = max(15, int(inst.poll_seconds))
         inst.parallel_downloads = min(16, max(1, int(inst.parallel_downloads)))

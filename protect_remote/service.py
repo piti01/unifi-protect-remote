@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from pathlib import Path
@@ -27,6 +28,7 @@ class Service:
         self._tasks: dict[str, asyncio.Task] = {}
         self._changing = asyncio.Lock()
         self._storage_check: asyncio.Task | None = None
+        self._changed = asyncio.Event()
 
     async def start(self) -> None:
         try:
@@ -52,6 +54,7 @@ class Service:
             await self._restart()
             for key in removed:
                 self.store.forget(key)
+            self._changed.set()  # the status shows at once what new limits mean
 
     async def _restart(self) -> None:
         wanted = {i.id: i for i in self.config.instances if i.enabled}
@@ -68,24 +71,26 @@ class Service:
                 self.workers[key] = Worker(inst, self.store)
                 self._tasks[key] = asyncio.create_task(self.workers[key].run())
 
-    async def _storage_problem(self) -> str:
-        """Check the storage folder without getting stuck on a network share that hangs."""
+    async def _check_storage(self) -> tuple[str, float]:
+        """The problem, if any, and the free space in percent. Does not get stuck on a network share that hangs."""
         if not self._storage_check:
             self._storage_check = asyncio.create_task(asyncio.to_thread(self.store.check_storage))
         done, _ = await asyncio.wait({self._storage_check}, timeout=20)
         if not done:
-            return f"{self.store.root} does not respond"
-        err = self._storage_check.exception()
-        self._storage_check = None
-        return str(err) if err else ""
+            return f"{self.store.root} does not respond", 0
+        check, self._storage_check = self._storage_check, None
+        if err := check.exception():
+            return str(err), 0
+        return "", check.result()
 
     async def _housekeeping(self) -> None:
         cleaned = 0.0
         while True:
-            storage = await self._storage_problem()
+            self._changed.clear()
+            storage, free = await self._check_storage()
             for key, worker in list(self.workers.items()):
                 try:
-                    self.problems[key] = alerts.problems(worker, self.store, self.started, storage)
+                    self.problems[key] = alerts.problems(worker, self.store, self.started, storage, free)
                     await alerts.notify(worker, self.store, self.config, self.problems[key])
                     if time.time() - cleaned > 3600 and (not storage or "free" in storage):
                         while removed := await self.store.prune(key, worker.inst.retention_days):
@@ -96,4 +101,5 @@ class Service:
                     log.exception("[%s] housekeeping failed", key)
             if time.time() - cleaned > 3600:
                 cleaned = time.time()
-            await asyncio.sleep(30)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._changed.wait(), 30)

@@ -36,5 +36,7 @@ instances:             # one entry per UniFi Protect console
   max_mbit: 100        # bandwidth limit for all downloads of this console together, 0 is unlimited
   alerts:
     to: [you@example.com]
+    send: [offline, no_video, low_space, storage]  # which e-mails to send, the status shows all problems
     no_video_hours: 24    # 0 turns this alert off
     offline_minutes: 15   # 0 turns this alert off
+    low_space_percent: 10  # warn when only this much storage is free, 0 turns this alert off

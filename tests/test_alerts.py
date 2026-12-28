@@ -71,6 +71,42 @@ def test_storage(worker, archive):
     assert check(worker, archive, storage="not mounted") == {"storage": "not mounted"}
 
 
+def test_low_space(worker, archive):
+    archive.set("home:contact", time.time())
+    add_clip(archive, 1)
+    found = lambda free, storage="": set(alerts.problems(worker, archive, 0.0, storage, free))  # noqa: E731
+    assert found(10.1) == set()
+    assert found(10) == {"low_space"}
+    assert found(0, "full") == {"storage"}
+    archive.set("home:alert:low_space", time.time())
+    assert found(10.9) == {"low_space"}  # hovering around the limit is not a new mail each time
+    assert found(11.1) == set()
+    worker.inst.alerts.low_space_percent = 25
+    assert found(20) == {"low_space"}
+    worker.inst.alerts.low_space_percent = 0
+    assert found(5) == set()
+
+
+def test_only_chosen_alerts_are_mailed(worker, archive, outbox):
+    notify = lambda found: asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), found))  # noqa: E731
+    worker.inst.alerts.send = ["low_space"]
+    notify({"offline": "gone", "low_space": "5%"})
+    assert [m[1] for m in outbox] == ["[Home] Storage space is running low"]
+    assert "still being backed up" in outbox[0][2]
+    worker.inst.alerts.send = []
+    notify({})
+    assert len(outbox) == 1  # no all-clear for an alert that was switched off
+
+
+def test_no_all_clear_while_a_bigger_problem_hides_the_alert(worker, archive, outbox):
+    notify = lambda found: asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), found))  # noqa: E731
+    notify({"low_space": "5%"})
+    notify({"storage": "full"})
+    assert [m[1] for m in outbox] == ["[Home] Storage space is running low", "[Home] Recordings cannot be stored"]
+    notify({})
+    assert sum("Resolved" in m[1] for m in outbox) == 2
+
+
 def test_one_mail_per_problem_a_reminder_and_the_all_clear(worker, archive, outbox):
     notify = lambda found: asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), found))  # noqa: E731
     notify({"offline": "gone"})
