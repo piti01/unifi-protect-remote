@@ -1,3 +1,3 @@
 """Lightweight off-site backup for UniFi Protect recordings."""
 
-__version__ = "2026-12i"
+__version__ = "2026-12j"

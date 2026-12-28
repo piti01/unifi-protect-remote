@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12j
+
 - Fingerprints and cards at a doorbell are backed up, as the event `access`. It is switched on if all events were
   backed up before, otherwise choose it in the settings.
 - Recordings that are shorter than their event are noticed: recent ones are fetched once more, and the list shows how much
