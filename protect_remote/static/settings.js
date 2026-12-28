@@ -151,7 +151,8 @@ function cameraForm(inst, kinds) {
 
 const rangeForm = (inst) => h("div", { className: "fields" },
   field(inst, "backfill_days", t("Fetch existing recordings"), { type: "number", unit: t("days back"), hint: t("On first contact and after changes") }),
-  field(inst, "retention_days", t("Keep recordings"), { type: "number", unit: t("days"), hint: t("0 keeps everything. Counted from the newest recording, so nothing expires after a console is lost.") }));
+  field(inst, "retention_days", t("Keep recordings"), { type: "number", unit: t("days"), hint: t("0 keeps everything. Counted from the newest recording, so nothing expires after a console is lost.") }),
+  field(inst, "max_gb", t("Use at most"), { type: "number", unit: "GB", hint: t("0 is unlimited. If this console needs more, its oldest recordings are deleted first.") }));
 
 const loadForm = (inst) => h("div", { className: "fields" },
   field(inst, "parallel_downloads", t("Parallel downloads"), { type: "number", min: 1, max: 16, step: 1, hint: t("Set 1 if the console is at its limit") }),
@@ -178,6 +179,7 @@ function alertForm(inst, defaults) {
     field(alerts, "to", t("Send alerts to"), { type: "emails", placeholder: "you@example.com", hint: t("Several addresses are separated by commas. Without one, this console sends no e-mails.") }),
     alert("offline", t("Connection lost"), t("The console does not answer."), "offline_minutes", t("after"), t("minutes")),
     alert("no_video", t("No new recordings"), t("Choose a longer time for quiet places."), "no_video_hours", t("after"), t("hours")),
+    alert("failed", t("Recordings not fetched"), t("The console did not deliver some recordings, even after several attempts.")),
     alert("low_space", t("Storage almost full"), t("An early warning, the backup continues. The storage bar in the status changes color, too."), "low_space_percent", t("at"), t("% free")),
     alert("storage", t("Storage problem"), t("The folder is full, missing or does not respond. The backup has stopped.")));
 }
@@ -203,16 +205,17 @@ const ownStorage = (inst, cfg) => field(inst, "storage", t("Folder for recording
   hint: t("Leave empty to use the default folder. After a change, existing recordings stay where they are and remain available.") });
 
 const storageForm = (cfg) => h("div", { className: "fields" }, field(cfg, "storage", t("Folder for recordings"), { placeholder: "/backup",
-  hint: t("Absolute path on this server: a local disk or an SMB/NFS share that is already mounted") }));
+  hint: t("Absolute path on this server: a local disk or an SMB/NFS share that is already mounted") }),
+  field(cfg, "min_free_gb", t("Always keep free"), { type: "number", unit: "GB", hint: t("The backup stops when less than this is free.") }));
 
-const zipForm = (cfg) => h("div", { className: "fields" }, field(cfg, "zip_max_gb", t("Largest ZIP file"), { type: "number", unit: "GB",
-  hint: t("0 is unlimited. The file needs this much space next to the settings of this server, until it is downloaded.") }));
+const accessForm = (cfg) => h("div", { className: "fields" }, field(cfg, "hosts", t("Names of this server"), { type: "emails", placeholder: "backup.example.com",
+  spellcheck: false, hint: t("Only needed behind a reverse proxy: the names under which it publishes this page, separated by commas.") }));
 
 // --- settings page ---
 
 /** Number and size of the recordings of a console or of one camera. */
 const amount = (instance, camera = "") => api("clips?" + new URLSearchParams({ instance, camera, limit: 1 }));
-const keepOrDelete = (count) => [["delete", t("Delete {recordings}", { recordings: recordings(count) }), "danger"], ["keep", t("Keep recordings"), "primary"]];
+const keepOrDelete = () => [["delete", t("Delete"), "danger soft", "trash"], ["keep", t("Keep"), "primary", "check"]];
 
 // Unsaved changes survive a visit to another page or a change of the language.
 let draft = null;
@@ -231,7 +234,7 @@ export async function settingsPage(main, opened = null) {
 
   /** Cameras with recordings that are backed up now, but no longer with the changed settings. */
   async function dropped() {
-    const { archive } = await api("status");
+    const archive = await api("archive");
     return archive.filter(({ instance, id }) => {
       const [before, after] = [saved, cfg].map((c) => c.instances.find((i) => i.id === instance));
       return before && after && backedUp(before, id) && !backedUp(after, id);
@@ -245,7 +248,7 @@ export async function settingsPage(main, opened = null) {
       const sum = (key) => found.reduce((all, f) => all + f[key], 0);
       choice = await ask(t("Stop backing up {names}?", { names: gone.map((c) => c.name).join(", ") }),
         t("What should happen to the existing {recordings} ({size})? Deleting cannot be undone.", { recordings: recordings(sum("count")), size: size(sum("size")) }),
-        keepOrDelete(sum("count")));
+        keepOrDelete());
       if (!choice) return;
     }
     await api("config", "PUT", cfg);
@@ -284,7 +287,7 @@ export async function settingsPage(main, opened = null) {
       const { count, size: bytes } = await amount(inst.id);
       const choice = await ask(t("Remove {name}?", { name: inst.name }), count
         ? t("The backup stops at once. What should happen to its {recordings} ({size})? Deleting cannot be undone.", { recordings: recordings(count), size: size(bytes) })
-        : t("The backup stops at once."), count ? keepOrDelete(count) : [["keep", t("Remove console"), "danger solid"]]);
+        : t("The backup stops at once."), count ? keepOrDelete() : [["keep", t("Remove console"), "danger solid", "trash"]]);
       if (!choice) return;
       await api("instances/" + inst.id, "DELETE");
       for (const c of [cfg, saved]) {
@@ -357,7 +360,7 @@ export async function settingsPage(main, opened = null) {
     h("h1", {}, t("Settings")), cfg.instances.map(card), adding,
     h("section", { className: "card" }, h("h2", {}, t("Default storage")),
       h("p", { className: "muted" }, t("For all consoles without a folder of their own.")), storageForm(cfg)),
-    h("section", { className: "card" }, h("h2", {}, t("Download recordings")), zipForm(cfg)),
+    h("section", { className: "card" }, h("h2", {}, t("Access to this page")), accessForm(cfg)),
     h("section", { className: "card" }, h("h2", {}, t("E-mail account")), smtpForm(cfg)), bar);
   main.replaceChildren(page);
   drawStars();

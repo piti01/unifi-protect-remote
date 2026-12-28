@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import smtplib
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,3 +172,40 @@ def test_real_smtp_conversation():
     assert "To: x@y.de, z@y.de" in received
     assert not any(line.startswith("Bcc") for line in received)
     assert sum(line.lower().startswith("rcpt to") for line in received) == 2
+
+
+def test_given_up_recordings_are_reported(worker, archive):
+    archive.set("home:contact", time.time())
+    add_clip(archive, 1)
+    archive.add([("home", "bad", "cam2", "Garage", "motion", 5, 9, 0)])
+    clip = archive.next_pending("home")
+    archive.failed(clip, "HTTP 403", 2)
+    assert check(worker, archive) == {}  # it will be tried again
+    archive.failed(archive.db.execute("SELECT * FROM clips WHERE event='bad'").fetchone(), "HTTP 403", 2)
+    assert check(worker, archive) == {"failed": "Number of recordings: 1. Cameras: Garage."}
+    archive.db.execute("UPDATE clips SET next_try=next_try-90000 WHERE event='bad'")
+    assert check(worker, archive) == {}  # old news
+
+
+def test_mail_password_with_umlauts():
+    calls = []
+    server = SimpleNamespace(
+        ehlo_or_helo_if_needed=lambda: None, docmd=lambda *a: calls.append(a) or (235, b"ok"),
+        login=lambda *a: calls.append(a),
+    )  # fmt: skip
+    alerts._login(server, Smtp(username="me", password="geheimü"))
+    alerts._login(server, Smtp(username="me", password="plain"))
+    assert base64.b64decode(calls[0][1].removeprefix("PLAIN ")).decode() == "\0me\0geheimü"
+    assert calls[1] == ("me", "plain")
+    server.docmd = lambda *a: (535, b"no")
+    with pytest.raises(smtplib.SMTPAuthenticationError):
+        alerts._login(server, Smtp(username="me", password="ü"))
+
+
+def test_a_mail_that_cannot_be_written_is_shown(worker, archive, monkeypatch):
+    def broken(*args):
+        raise ValueError("bad address")
+
+    monkeypatch.setattr(alerts, "send_mail", broken)
+    asyncio.run(alerts.notify(worker, archive, Config(smtp=SMTP), {"offline": "x"}))
+    assert archive.get("mail_error") == "bad address"

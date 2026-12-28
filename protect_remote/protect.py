@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
+import re
 import ssl
 import struct
 import time
@@ -21,7 +23,9 @@ from typing import Any, BinaryIO
 import aiohttp
 
 from .config import Instance
+from .i18n import msg
 
+log = logging.getLogger(__name__)
 API = "/proxy/protect/api/"
 EVENT_TYPES = [
     "motion", "ring", "smartDetectZone", "smartDetectLine", "smartDetectLoiterZone", "smartAudioDetect",
@@ -30,6 +34,7 @@ CORE_EVENT_TYPES = ["motion", "ring", "smartDetectZone", "smartAudioDetect"]
 PAGE = 100
 PAGE_PAUSE = 0.5  # a long backfill must not monopolise the console's database
 CHUNK = 1 << 20
+MAX_UPDATE = 1 << 24  # bytes of a live update, also after unpacking it
 
 
 class ProtectError(Exception):
@@ -73,7 +78,9 @@ async def fetch_fingerprint(host: str, port: int) -> str:
         async with asyncio.timeout(15):
             _, writer = await asyncio.open_connection(host, port, ssl=ctx)
     except (OSError, TimeoutError) as err:
-        raise Offline(f"Cannot connect to {host}:{port}: {_why(err)}") from err
+        raise Offline(
+            msg("Cannot connect to {host}:{port}: {reason}", host=host, port=port, reason=_why(err))
+        ) from err
     cert = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
     writer.close()
     return hashlib.sha256(cert).hexdigest()
@@ -85,8 +92,11 @@ def decode_update(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
     for _ in range(2):
         _, fmt, deflated, _, size = struct.unpack_from("!bbbbi", data, pos)
         raw = data[pos + 8 : pos + 8 + size]
-        raw = zlib.decompress(raw) if deflated else raw
-        frames.append(json.loads(raw) if fmt == 1 else {})
+        raw = zlib.decompressobj().decompress(raw, MAX_UPDATE) if deflated else raw
+        content = json.loads(raw) if fmt == 1 else {}
+        if size < 0 or not isinstance(content, dict):
+            raise ValueError("not a live update")
+        frames.append(content)
         pos += 8 + size
     return frames[0], frames[1]
 
@@ -94,7 +104,37 @@ def decode_update(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
 def _create(target: Path) -> BinaryIO:
     """The folder is made only now, because deleting recordings meanwhile removes empty ones."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    return target.open("wb")
+    target.unlink(missing_ok=True)
+    return target.open("xb")  # never through a symbolic link that someone put there
+
+
+def _camera(data: Any) -> dict[str, str] | None:
+    """What we need of a camera, checked: the id becomes part of file names, and the name is shown to people."""
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9]{1,64}", data["id"]):
+        return None
+    settings = data.get("recordingSettings")
+    name = re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", "", str(data.get("name") or data.get("type") or data["id"]))
+    return {
+        "id": data["id"],
+        "name": name[:200],
+        "mode": str(settings.get("mode", "")) if isinstance(settings, dict) else "",
+    }
+
+
+def _is_event(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    times = [data.get("start"), data.get("end") or 0]
+    return (
+        bool(re.search(r"[A-Za-z0-9]", str(data.get("id"))))
+        and isinstance(data["id"], str)
+        and isinstance(data.get("type"), str)
+        and isinstance(data.get("camera") or "", str)
+        and all(type(t) in (int, float) and 0 <= t < 1e14 for t in times)
+        and all(isinstance(t, str) for t in data.get("smartDetectTypes") or [])
+    )
 
 
 def check_mp4(path: Path) -> None:
@@ -124,15 +164,20 @@ class ProtectClient:
         self.inst = inst
         host = f"[{inst.host}]" if ":" in inst.host else inst.host
         self.base = f"https://{host}:{inst.port}"
-        self.ssl: bool | aiohttp.Fingerprint = inst.tls == "verify"
-        if inst.tls == "pin" and inst.fingerprint:
-            self.ssl = aiohttp.Fingerprint(bytes.fromhex(inst.fingerprint))
         self._login_lock = asyncio.Lock()
         self._logged_in = 0.0
         self._event_types = EVENT_TYPES
         self._line_free = 0.0  # when the bandwidth limit allows the next chunk
         # unsafe=True: consoles are mostly addressed by IP, for which cookies are refused otherwise.
         self.http = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+
+    @property
+    def ssl(self) -> bool | aiohttp.Fingerprint:
+        if self.inst.tls != "pin":
+            return self.inst.tls == "verify"
+        if not self.inst.fingerprint:
+            raise Offline("The console's certificate is not known yet.")  # never send the password without a check
+        return aiohttp.Fingerprint(bytes.fromhex(self.inst.fingerprint))
 
     async def close(self) -> None:
         await self.http.close()
@@ -151,7 +196,7 @@ class ProtectClient:
                 if resp.status == 499:
                     raise AuthError("This account uses two-factor login. Create a local-access-only account.")
                 if resp.status != 200:
-                    raise Offline(f"Login failed: HTTP {resp.status}")
+                    raise Offline(msg("Login failed: HTTP {status}", status=resp.status))
             self._logged_in = time.monotonic()
 
     def _send(self, method: str, path: str, **kw: Any) -> _Request:
@@ -176,29 +221,33 @@ class ProtectClient:
         if resp.status == 403:
             raise ProtectError("Permission denied. The account needs access to this camera and its recordings.")
         if resp.status in (502, 503, 504) and not path.startswith("video/"):
-            raise Offline(f"UniFi Protect is not running (HTTP {resp.status})")
-        raise ProtectError(f"HTTP {resp.status} for {path}", resp.status)
+            raise Offline(msg("UniFi Protect is not running (HTTP {status})", status=resp.status))
+        raise ProtectError(msg("HTTP {status} for {path}", status=resp.status, path=path), resp.status)
 
-    async def _json(self, path: str, **kw: Any) -> Any:
+    async def _list(self, path: str, **kw: Any) -> list:
         resp = await self._get(path, **kw)
         try:
-            return await resp.json(content_type=None)
+            data = await resp.json(content_type=None)
+            if not isinstance(data, list):
+                raise ValueError("not a list")
+            return data
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise ProtectError(f"Unreadable answer for {path}: {err or 'timeout'}") from err
+            raise ProtectError(
+                msg("Unreadable answer for {path}: {reason}", path=path, reason=str(err) or "timeout")
+            ) from err
         finally:
             resp.release()
 
     async def cameras(self) -> list[dict[str, str]]:
         """Adopted cameras as id, name and recording mode (always, detections, schedule, never)."""
-        return [
-            {
-                "id": c["id"],
-                "name": c.get("name") or c.get("type") or c["id"],
-                "mode": (c.get("recordingSettings") or {}).get("mode", ""),
-            }
-            for c in await self._json("cameras")
-            if not c.get("isAdoptedByOther") and str(c["id"]).isalnum()  # the id becomes part of file names
-        ]
+        found = []
+        for data in await self._list("cameras"):
+            if camera := _camera(data):
+                if not data.get("isAdoptedByOther"):
+                    found.append(camera)
+            else:
+                log.warning("ignored a camera with invalid data")
+        return found
 
     async def events(self, start: float, end: float) -> AsyncIterator[dict[str, Any]]:
         """Camera events that started between two Unix times, oldest first, running ones included."""
@@ -207,19 +256,22 @@ class ProtectClient:
         while True:
             params = [("start", cursor), ("end", int(end * 1000)), ("limit", PAGE), ("orderDirection", "ASC")]
             try:
-                page = await self._json("events", params=params + [("types", t) for t in self._event_types])
+                page = await self._list("events", params=params + [("types", t) for t in self._event_types])
             except ProtectError as err:
                 if err.status != 400 or self._event_types is CORE_EVENT_TYPES:
                     raise
                 self._event_types = CORE_EVENT_TYPES  # older Protect versions reject types they don't know
                 continue
-            fresh = [e for e in page if e["id"] not in seen]
+            valid = [e for e in page if _is_event(e)]
+            if len(valid) < len(page):
+                log.warning("ignored %d events with invalid data", len(page) - len(valid))
+            fresh = [e for e in valid if e["id"] not in seen]
             for event in fresh:
                 seen.add(event["id"])
                 yield event
             if len(page) < PAGE or not fresh:
                 return
-            cursor = max(e["start"] for e in page)
+            cursor = max(e["start"] for e in valid)
             await asyncio.sleep(PAGE_PAUSE)
 
     async def download(self, camera: str, start: float, end: float, target: Path) -> int:
@@ -261,18 +313,20 @@ class ProtectClient:
         try:
             # A short goodbye, or stopping the backup of a silent console would take ten seconds.
             patience = aiohttp.ClientWSTimeout(ws_close=1)
-            async with self.http.ws_connect(url, ssl=self.ssl, heartbeat=30, max_msg_size=0, timeout=patience) as ws:
-                async for msg in ws:
-                    if msg.type is not aiohttp.WSMsgType.BINARY:
+            async with self.http.ws_connect(
+                url, ssl=self.ssl, heartbeat=30, max_msg_size=MAX_UPDATE, timeout=patience
+            ) as ws:
+                async for message in ws:
+                    if message.type is not aiohttp.WSMsgType.BINARY:
                         continue
                     try:
-                        action, payload = decode_update(msg.data)
+                        action, payload = decode_update(message.data)
                     except (struct.error, ValueError, zlib.error):
                         continue
                     if action.get("modelKey") == "event" and payload.get("end"):
                         yield
         except (aiohttp.ClientError, OSError, TimeoutError) as err:
-            raise Offline(f"Live updates failed: {err or 'timeout'}") from err
+            raise Offline(msg("Live updates failed: {reason}", reason=str(err) or "timeout")) from err
 
 
 async def _read(resp: aiohttp.ClientResponse) -> bytes:
@@ -283,7 +337,7 @@ async def _read(resp: aiohttp.ClientResponse) -> bytes:
             parts.append(part)
             size += len(part)
     except (aiohttp.ClientError, OSError, TimeoutError) as err:
-        raise ProtectError(f"Download interrupted: {err or 'timeout'}") from err
+        raise ProtectError(msg("Download interrupted: {reason}", reason=str(err) or "timeout")) from err
     return b"".join(parts)
 
 
@@ -299,9 +353,9 @@ class _Request:
         except aiohttp.ServerFingerprintMismatch as err:
             raise CertificateChanged(err.got.hex()) from err
         except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError) as err:
-            raise Offline(f"Cannot reach the console: {_why(err)}") from err
+            raise Offline(msg("Cannot reach the console: {reason}", reason=_why(err))) from err
         except (aiohttp.ClientError, OSError, TimeoutError) as err:
-            raise NoAnswer(f"The console did not answer: {err or 'timeout'}") from err
+            raise NoAnswer(msg("The console did not answer: {reason}", reason=str(err) or "timeout")) from err
 
     async def __aenter__(self) -> aiohttp.ClientResponse:
         self.resp = await self.start()

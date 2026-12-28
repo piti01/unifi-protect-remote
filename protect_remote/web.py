@@ -1,36 +1,40 @@
-"""HTTP interface: a small JSON API plus three static files."""
+"""HTTP interface: a small JSON API plus the static files."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
+import math
 import secrets
 import smtplib
-import time
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
-from . import __version__, alerts, auth
+from . import __version__, alerts, auth, zips
 from . import config as conf
-from .i18n import translate
+from .i18n import msg, translate
 from .protect import CertificateChanged, ProtectClient, ProtectError, fetch_fingerprint
 from .service import Service
-from .store import StorageError
-from .zips import Zip, Zips
+from .store import StorageError, is_recording
 
 log = logging.getLogger(__name__)
 SERVICE = web.AppKey("service", Service)
 STATIC = Path(__file__).parent / "static"
 FILES = {f.name for f in STATIC.iterdir()}
 CHECKED = web.AppKey("checked", set)  # connections that worked, so that saving does not log in again
+ZIPS = web.AppKey("zips", dict[str, zips.Zip])
+MAX_ROWS = 1000  # recordings in one answer
 routes = web.RouteTableDef()
-
-
-ZIPS = web.AppKey("zips", Zips)
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 
 
 class BadInput(Exception):
@@ -49,26 +53,31 @@ async def errors(request: web.Request, handler) -> web.StreamResponse:
     if request.method not in ("GET", "HEAD") and request.content_type != "application/json":
         return web.json_response({"error": "Expected application/json"}, status=415)
     try:
+        conf.verify([*request.match_info.values(), *request.query.keys(), *request.query.values()])
         resp = await handler(request)
+    except web.HTTPException as err:
+        err.headers.update(HEADERS)
+        raise
+    except auth.UnknownHost as err:
+        resp = web.json_response({"error": tr(request, str(err))}, status=403)
     except (BadInput, conf.ConfigError, StorageError, ProtectError) as err:
         body = {"error": tr(request, str(err))}
         if isinstance(err, CertificateChanged):
             body["fingerprint"] = err.fingerprint
         resp = web.json_response(body, status=400)
     if not resp.prepared:
-        resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["Referrer-Policy"] = "same-origin"
+        resp.headers.update(HEADERS)
     return resp
 
 
 async def _json(request: web.Request) -> dict[str, Any]:
     try:
         data = await request.json()
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         raise BadInput("Invalid JSON") from err
     if not isinstance(data, dict):
         raise BadInput("Expected an object")
+    conf.verify(data)
     return data
 
 
@@ -131,10 +140,15 @@ async def status(request: web.Request) -> web.Response:
             "instances": out,  # the favorite comes first
             "favorite": favorite,
             "mail_error": tr(request, store.get("mail_error")),
-            "archive": store.archived_cameras(),
             "kinds": conf.EVENT_KINDS,
         }
     )
+
+
+@routes.get("/api/archive")
+async def archive(request: web.Request) -> web.Response:
+    """All cameras with recordings. Not part of the status, because it takes long in a large archive."""
+    return web.json_response(request.app[SERVICE].store.archived_cameras())
 
 
 @routes.get("/api/usage/{instance}")
@@ -158,6 +172,13 @@ def _restore_password(part: dict[str, Any], old: conf.Instance | conf.Smtp | Non
         return
     if (part.get("host"), part.get("port")) != (old.host, old.port):
         raise BadInput("The server address changed. Please enter the password again.")
+    if isinstance(old, conf.Instance):
+        if part.get("tls") == "skip" != old.tls:
+            raise BadInput("Without the certificate check, please enter the password again.")
+        if part.get("tls", "pin") == "pin" and not part.get("fingerprint"):
+            part["fingerprint"] = old.fingerprint  # only an explicit choice replaces a known certificate
+    elif part.get("security") == "none" != old.security:
+        raise BadInput("Without encryption, please enter the password again.")
     part["password"] = old.password
 
 
@@ -215,6 +236,7 @@ async def put_config(request: web.Request) -> web.Response:
     for inst in new.instances:
         old = _instance(service, inst.id)
         known = (old and old.connection == inst.connection) or inst.connection in request.app[CHECKED]
+        known = known and (inst.tls != "pin" or inst.fingerprint)
         if inst.enabled and not known:
             await _connect(request.app, inst)
     await service.apply(new)
@@ -274,7 +296,7 @@ async def test_mail(request: web.Request) -> web.Response:
         _restore_password(smtp, service.config.smtp)
     smtp.pop("has_password", None)
     to = str(data.get("to") or "")
-    if "@" not in to:
+    if not conf.is_email(to):
         raise BadInput("Enter an address to send the test to")
     try:
         await asyncio.to_thread(
@@ -282,7 +304,7 @@ async def test_mail(request: web.Request) -> web.Response:
             tr(request, "E-mail alerts work.") + "\n",
         )  # fmt: skip
     except (OSError, ValueError, smtplib.SMTPException) as err:
-        raise BadInput(f"Sending failed: {err}") from err
+        raise BadInput(msg("Sending failed: {reason}", reason=str(err))) from err
     return web.json_response({"ok": True})
 
 
@@ -291,7 +313,7 @@ async def retry(request: web.Request) -> web.Response:
     service, key = request.app[SERVICE], request.match_info["instance"]
     count = service.store.retry_failed(key)
     if worker := service.workers.get(key):
-        worker.wake()
+        worker.retry()
     return web.json_response({"count": count})
 
 
@@ -303,6 +325,8 @@ def _query(request: web.Request) -> dict[str, Any]:
     try:
         for key in ("since", "until"):
             query[key] = float(request.query.get(key) or 0)
+            if not (math.isfinite(query[key]) and 0 <= query[key] < 1e11):
+                raise ValueError(key)
     except ValueError as err:
         raise BadInput("Invalid filter") from err
     return query
@@ -312,8 +336,8 @@ def _query(request: web.Request) -> dict[str, Any]:
 async def clips(request: web.Request) -> web.Response:
     store, query = request.app[SERVICE].store, _query(request)
     try:
-        offset = max(0, int(request.query.get("offset", 0)))
-        limit = max(0, int(request.query.get("limit", 100))) or -1  # 0 means all
+        offset = min(1 << 40, max(0, int(request.query.get("offset", 0))))
+        limit = min(MAX_ROWS, max(1, int(request.query.get("limit", 100))))
     except ValueError as err:
         raise BadInput("Invalid offset") from err
     columns = ("id", "instance", "camera", "camera_name", "kinds", "start", "end", "size")
@@ -324,7 +348,7 @@ async def clips(request: web.Request) -> web.Response:
 
 def _ids(data: dict[str, Any]) -> list[int]:
     ids = data.get("ids")
-    if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and 0 < i < 1 << 63 for i in ids):
         raise BadInput("No recordings selected")
     return ids
 
@@ -357,11 +381,11 @@ async def timeline(request: web.Request) -> web.Response:
     return web.json_response({"counts": counts, "first": first, "last": last})
 
 
-@routes.get(r"/api/clips/{id:\d+}/video")
+@routes.get(r"/api/clips/{id:\d{1,18}}/video")
 async def video(request: web.Request) -> web.FileResponse:
     """Plays in the browser with range requests, or downloads with ?download=1."""
     file = request.app[SERVICE].store.file(int(request.match_info["id"]))
-    if not file or not await asyncio.to_thread(file.is_file):
+    if not file or not await asyncio.to_thread(is_recording, file):
         raise web.HTTPNotFound(text=tr(request, "This file is missing in the storage folder"))
     headers = {"Content-Type": "video/mp4", "Cache-Control": "private, max-age=3600"}
     if request.query.get("download"):
@@ -369,85 +393,83 @@ async def video(request: web.Request) -> web.FileResponse:
     return web.FileResponse(file, chunk_size=1 << 18, headers=headers)
 
 
+def _downloads(request: web.Request) -> dict[str, zips.Zip]:
+    found = request.app[ZIPS]
+    if sum(job.running for job in found.values()) >= zips.MOST:
+        raise BadInput("Too many ZIP files at once. Wait until another download is complete.")
+    return found
+
+
 @routes.post("/api/zip")
 async def new_zip(request: web.Request) -> web.Response:
-    """Start to put chosen recordings into a ZIP file. Ask for its progress, then download or delete it."""
-    service, ids = request.app[SERVICE], _ids(await _json(request))
-    if not (rows := service.store.clips({"ids": ids})):
+    """Choose what goes into a ZIP file. It is made while the browser downloads it."""
+    ids, jobs = _ids(await _json(request)), _downloads(request)
+    count, size = request.app[SERVICE].store.count({"ids": ids})
+    if not count:
         raise BadInput("No recordings selected")
-    job = await request.app[ZIPS].create(secrets.token_hex(8), rows, service.store.locate, service.config.zip_max_gb)
-    return web.json_response({"id": job.id})
-
-
-def _zip(request: web.Request) -> Zip:
-    if job := request.app[ZIPS].jobs.get(request.match_info["id"]):
-        return job
-    raise web.HTTPNotFound
+    for old in [key for key, job in jobs.items() if not job.running][: max(0, len(jobs) - zips.KEEP + 1)]:
+        del jobs[old]
+    key = secrets.token_hex(8)
+    jobs[key] = zips.Zip(ids, f"recordings-{datetime.now():%Y%m%d-%H%M%S}.zip", size)
+    return web.json_response({"id": key})
 
 
 @routes.get("/api/zip/{id}/progress")
 async def zip_progress(request: web.Request) -> web.Response:
-    job = _zip(request)
-    if job.state == "building":  # afterwards only a download keeps it, not a forgotten page
-        job.seen = time.monotonic()
-    return web.json_response(
-        {"state": job.state, "done": job.done, "total": job.total, "error": tr(request, job.error)}
-    )
-
-
-@routes.delete("/api/zip/{id}")
-async def delete_zip(request: web.Request) -> web.Response:
-    request.app[ZIPS].drop(_zip(request))
-    return web.json_response({"ok": True})
-
-
-@routes.get("/api/zip/{id}")
-async def download_zip(request: web.Request) -> web.StreamResponse:
-    job = _zip(request)
-    if job.state in ("building", "failed"):
+    if not (job := request.app[ZIPS].get(request.match_info["id"])):
         raise web.HTTPNotFound
-    size = os.fstat(job.file.fileno()).st_size
+    return web.json_response({"state": job.state, "done": job.done, "total": job.total})
+
+
+@routes.get("/api/zip/{id}", allow_head=False)
+async def download_zip(request: web.Request) -> web.StreamResponse:
+    if not (job := _downloads(request).get(request.match_info["id"])):
+        raise web.HTTPNotFound
+    store = request.app[SERVICE].store
     resp = web.StreamResponse(headers={
         "Content-Type": "application/zip", "Content-Disposition": f'attachment; filename="{job.name}"',
-        "Content-Length": str(size), "Cache-Control": "no-store",
-    })  # fmt: skip
+        "Cache-Control": "no-store",
+    } | HEADERS)  # fmt: skip
     job.run += 1
-    mine, position = job.run, 0
-    job.busy += 1
-    job.transports.add(request.transport)
-    job.state, job.done, job.total = "sending", 0, size
+    job.running += 1
+    job.state, job.done, mine, result = "running", 0, job.run, "failed"
+
+    async def send(data: bytes, content: int) -> None:
+        await resp.write(data)
+        if job.run == mine:
+            job.done += content
+
     try:
         await resp.prepare(request)
-        while position < size and not job.stop.is_set():
-            data = await asyncio.to_thread(os.pread, job.file.fileno(), 1 << 20, position)
-            await resp.write(data)
-            position += len(data)
-            job.seen = time.monotonic()
-            if job.run == mine:
-                job.done = position
+        clips = [(c["path"], c["start"], store.locate(c)) for c in store.clips({"ids": job.ids})]
+        await zips.write(clips, send)
         await resp.write_eof()
+        result = "done"
     except ConnectionResetError:
-        log.info("ZIP download cancelled")
+        log.info("ZIP download cancelled by the browser")
+    except OSError as err:  # break the connection off, or an incomplete file would look complete
+        log.error("ZIP download failed: %s", err)
+        if request.transport:
+            request.transport.abort()
     finally:
-        job.transports.discard(request.transport)
+        job.running -= 1
         if job.run == mine:
-            job.state = "sent" if position == size else "ready"
-        job.busy -= 1
-        job.release()
+            job.state = result
     return resp
 
 
 def create_app(service: Service) -> web.Application:
-    app = web.Application(middlewares=[errors, auth.middleware], client_max_size=1 << 22)
+    app = web.Application(
+        middlewares=[errors, auth.middleware(lambda: service.config.hosts)], client_max_size=1 << 22
+    )
     app[SERVICE] = service
     app[CHECKED] = set()
-    app[ZIPS] = Zips(service.path.parent)
+    app[ZIPS] = {}
     app.add_routes(routes)
 
     async def lifecycle(_: web.Application):
         await service.start()
         yield
-        await app[ZIPS].close()
         await service.stop()
 
     app.cleanup_ctx.append(lifecycle)

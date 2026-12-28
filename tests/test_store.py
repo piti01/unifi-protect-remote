@@ -194,3 +194,39 @@ def test_nothing_is_forgotten_if_deleting_fails(archive, tmp_path):
         asyncio.run(archive.delete(archive.clips({}), ["home"]))
     assert file.exists()
     assert archive.count({})[0] == 1
+
+
+def test_a_full_disk_does_not_stop_the_clean_up_forever(archive):
+    old = add_done(archive, "old", 45)
+    keep = add_done(archive, "last", 20)
+    archive.add([("home", "waiting", "cam1", "Front Door", "motion", time.time() - 60, time.time(), 0)])
+    assert asyncio.run(archive.prune("home", 30)) == 0  # normally, only what is saved counts
+    assert asyncio.run(archive.prune("home", 30, full=True)) == 1
+    assert (old.exists(), keep.exists()) == (False, True)
+
+
+def test_the_oldest_go_when_a_console_needs_too_much_space(archive):
+    files = [add_done(archive, f"e{age}", age, size=10**9) for age in (1, 2, 3)]
+    other = add_done(archive, "o", 9, "office", size=10**9)
+    assert asyncio.run(archive.prune("home", 0, 2)) == 1
+    assert [f.exists() for f in [*files, other]] == [True, True, False, True]
+    row = ("home", "e3", "cam1", "Front Door", "motion", 5, 9, 0)
+    assert archive.add([row]) == 0  # not fetched from the console again
+    assert asyncio.run(archive.prune("home", 0, 2)) == 0
+
+
+def test_going_back_to_a_folder_that_is_not_mounted(archive, tmp_path):
+    first = str(archive.root)
+    asyncio.run(archive.open_storage(str(tmp_path / "second")))
+    (tmp_path / "videos" / MARKER).unlink()
+    with pytest.raises(StorageError, match="not mounted"):
+        asyncio.run(archive.open_storage(first))
+    assert not (tmp_path / "videos" / MARKER).exists()
+
+
+def test_links_are_not_indexed(archive, tmp_path):
+    file = add_done(archive, "a", 1)
+    file.with_name(file.name.replace("_a.", "_b.")).symlink_to("/etc/hosts")
+    fresh = Store(tmp_path / "other" / "index.db")
+    asyncio.run(fresh.open_storage(str(archive.root)))
+    assert [c["event"] for c in fresh.clips({})] == ["a"]

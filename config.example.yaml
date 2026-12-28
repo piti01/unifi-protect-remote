@@ -1,9 +1,11 @@
 # Every setting with its default. The setup assistant writes this file for you.
+version: 2             # of this file, leave it as it is
 host: 0.0.0.0          # address and port of the web interface, restart after changing
 port: 8080
 storage: /backup       # local folder, or an SMB/NFS share that is already mounted
 language: en           # language of e-mails, en or de. The web interface follows the browser
-zip_max_gb: 1          # largest ZIP file that can be downloaded. It is made next to this file first. 0 is unlimited
+min_free_gb: 1         # the backup stops when less than this is free
+hosts: []              # names under which a reverse proxy publishes the web interface, for example [backup.example.com]
 favorite: home         # id of the console that the web interface shows first. Empty means the first one
 
 smtp:                  # one e-mail account for all consoles
@@ -24,7 +26,7 @@ instances:             # one entry per UniFi Protect console
   username: backup     # local-access-only account
   password: change-me
   tls: pin             # pin: only the certificate below. verify: public authority. skip: accept any certificate
-  fingerprint: ''      # for pin: SHA-256 of the console's certificate. Empty means unchecked!
+  fingerprint: ''      # for pin: SHA-256 of the console's certificate. Empty means that the first one is remembered
   cameras:
     mode: exclude      # exclude: all but these, new ones join. include: only these
     ids: []
@@ -35,13 +37,14 @@ instances:             # one entry per UniFi Protect console
   skip_motion_seconds: 3  # how far apart the two may start, before or after, at most 60
   backfill_days: 7     # how far back to fetch existing recordings
   retention_days: 30   # 0 keeps everything
+  max_gb: 0            # the oldest recordings are deleted when this console needs more, 0 is unlimited
   poll_seconds: 120    # safety net, new events are reported live
   pause_seconds: 2     # between downloads
   parallel_downloads: 2  # 1 is the gentlest, for consoles at their limit
   max_mbit: 100        # bandwidth limit for all downloads of this console together, 0 is unlimited
   alerts:
     to: [you@example.com]
-    send: [offline, no_video, low_space, storage]  # which e-mails to send, the status shows all problems
+    send: [offline, no_video, failed, low_space, storage]  # which e-mails to send, the status shows all problems
     no_video_hours: 24    # 0 turns this alert off
     offline_minutes: 15   # 0 turns this alert off
     low_space_percent: 10  # warn when only this much storage is free, 0 turns this alert off

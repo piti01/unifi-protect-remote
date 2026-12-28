@@ -29,8 +29,9 @@ release and whenever a Protect update breaks something.
 | `backup.py` | One worker per console: find events, download them |
 | `alerts.py` | Detect problems, send mail |
 | `service.py` | Starts and restarts workers, housekeeping |
-| `zips.py` | Temporary ZIP files for downloads |
-| `web.py`, `auth.py` | JSON API, the hook for a future login |
+| `zips.py` | ZIP files, read in parallel and streamed while the browser downloads them |
+| `web.py`, `auth.py` | JSON API, the check of host names, the hook for a future login |
+| `health.py` | Health check of the container |
 | `i18n.py`, `static/de.json` | Translations for server and browser |
 | `static/*.js` | Interface: `ui.js` helpers, `app.js` navigation and status, `recordings.js`, `settings.js`, `usage.js` storage chart |
 
@@ -52,7 +53,8 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
    always ask `root_of()` or `locate()`.
 6. **File names are a public format.** The index is rebuilt from them, so `clip_path()` and `NAME` must agree, and old
    names must stay readable.
-7. **Passwords never leave through the API**, nor go to an address other than the one they were entered for.
+7. **Passwords never leave through the API**, nor go to an address other than the one they were entered for, nor over a
+   connection with weaker checks than before.
 8. **In `static/`, build nodes with `h()`.** No `innerHTML`: camera names come from outside.
 9. **No blocking calls in the event loop** for storage, which may be a hanging network share. Use `asyncio.to_thread`.
    The SQLite index is on a local disk and is the exception.
@@ -62,15 +64,28 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
 11. **The animation in the README shows the current interface.** If something it shows looks or works differently, render it
     again with `.venv/bin/python docs/animation.py` in the same change, and follow [docs/animation.md](docs/animation.md).
 
-12. **No temporary file stays behind.** ZIP files are unnamed files that vanish with the process. Every way out, such as
-    done, cancelled, failed or forgotten, must close them, and `tests/test_zips.py` checks each one.
+12. **ZIP files are streamed, never stored.** Reading ahead is limited in memory and stops when a download is cancelled. A
+    ZIP file that fails must break off the connection, so that it never looks complete.
+
+13. **Input verification and sanitization are mandatory, and tested.** Everything from outside is hostile until checked:
+    requests (body, query, path, headers), `config.yaml`, file names in the storage, and every answer of a console.
+    - Check type, range, length and format where the data enters, before it is used. Refuse what is wrong with a clear
+      message (status 400, `ConfigError`). Never guess, and never answer with an internal error.
+    - Requests and settings pass `config.verify()`, settings also `config.parse()`. Answers of a console are checked in
+      `protect.py`. What it sends wrong is skipped and logged, not dropped silently.
+    - Sanitize what becomes part of a path, a header, an e-mail or a page: `slug()`, `clip_path()`, SQL parameters,
+      `h()`. Never build SQL, shell commands or HTML from values. Open files of the storage without following links.
+    - Limit sizes: request bodies, texts, rows in an answer, and data that is unpacked.
+    - **Every new input gets a test with invalid values** in the same change. `test_no_input_causes_an_internal_error`
+      sends nonsense to every route: add the fields of a new route there. New settings go into `test_mistakes_are_named`,
+      new data of a console into `test_strange_answers_of_a_console`.
 
 ## Style
 
 - Keep it small. Prefer the standard library, and delete code rather than adding options.
 - Comments explain why, not what. Documentation and code are in plain English.
-- Every text a user can see is translated: English is the key, `t()` in the browser, plain English in Python, and an
-  entry in `static/de.json`. `tests/test_i18n.py` finds what is missing.
+- Every text a user can see is translated: English is the key, `t()` in the browser, plain English in Python, or
+  `msg("… {name}", name=…)` instead of an f-string if it contains values, and an entry in `static/de.json`. `tests/test_i18n.py` finds what is missing.
 - Every fixed bug gets a test. Tests talk to `FakeProtect` instead of mocking the client. Extend it when a real console
   behaves differently.
 - The private API is undocumented. When unsure, look at [uiprotect](https://github.com/uilibs/uiprotect), and say what

@@ -35,7 +35,7 @@ def main() -> None:
     cfg = service.config
     if cfg.needs_setup:
         logging.info("Not configured yet. Open http://<this server>:%d to set up.", cfg.port)
-    web.run_app(create_app(service), host=cfg.host, port=cfg.port, access_log=None, print=None)
+    web.run_app(create_app(service), host=cfg.host, port=cfg.port, access_log=None, print=None, shutdown_timeout=3)
 
 
 if __name__ == "__main__":

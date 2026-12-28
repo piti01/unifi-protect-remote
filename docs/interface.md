@@ -19,8 +19,8 @@ writes it. A pull request that breaks one is not merged. `tests/test_interface.p
 6. **Colors come from the variables** at the top of `style.css`, so that light and dark both work. No colors and no
    inline styles in JavaScript, except measured values such as a position on the timeline. ✓
 7. **It works on a phone.** At 375 pixels nothing scrolls sideways, and controls move below their names.
-8. **Ask before deleting recordings**, with `ask()`: how many, how large, and that it cannot be undone. Cancel comes first
-   and has the focus. Never delete recordings as a side effect of another setting; offer to keep them.
+8. **Ask before deleting recordings**, with `ask()`: how many, how large, and that it cannot be undone. Cancel comes first,
+   apart from the others, and has the focus. Short words with an icon, deleting in red. Never delete recordings as a side effect of another setting; offer to keep them.
 9. **Show that work goes on.** Whatever can take longer than a second shows `progress()`, with real numbers if there are any.
 
 ## Words

@@ -50,6 +50,8 @@ button:active { transform: scale(.98); }
 button:disabled { opacity: .45; cursor: default; transform: none; }
 button.danger { color: var(--bad); }
 button.solid { background: var(--bad); border-color: var(--bad); color: light-dark(#fff, #16090a); }
+button.soft { background: color-mix(in srgb, var(--bad) 10%, var(--card)); border-color: transparent; }
+button.soft:hover { border-color: var(--bad); }
 button.add { width: 100%; padding: .9rem; border-style: dashed; background: none; color: var(--accent); margin-bottom: 1rem; }
 .busy { animation: busy 1.2s ease-in-out infinite; }
 @keyframes busy { 50% { opacity: .4; } }
@@ -263,7 +265,8 @@ dialog video { display: block; width: 100%; max-height: 70vh; background: #000; 
 #p-close { background: var(--soft); padding: .5rem; }
 dialog .note { margin: 0 1rem 1rem; }
 .ask { width: min(540px, calc(100vw - 2rem)); padding: 1.3rem 1.4rem; }
-.ask p { margin: 0; color: var(--muted); } .ask .actions { justify-content: flex-end; }
+.ask p { margin: 0; color: var(--muted); } .ask .actions { margin-top: 1.5rem; }
+.ask .actions button { min-height: 40px; } .ask .actions button:first-child { margin-right: auto; }
 #toast { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: .6rem 1.1rem; border-radius: 10px; z-index: 5; max-width: calc(100vw - 2rem); box-shadow: 0 8px 30px rgb(0 0 0 / .22); }
 #toast.bad { background: var(--bad); color: light-dark(#fff, #16090a); }
@@ -284,7 +287,7 @@ dialog .note { margin: 0 1rem 1rem; }
   .tools { padding: .55rem .75rem; } .tools .row .muted { display: none; } .tools .segments { flex-wrap: nowrap; } .tools .segments button { padding: .25rem .5rem; }
   .chosen-bar { width: calc(100vw - 1.5rem); max-width: none; flex-wrap: wrap; padding: .7rem .8rem; }
   .chosen-bar > .grow { flex-basis: 70%; } .chosen-bar .round { order: 1; } .chosen-bar .button, .chosen-bar button:not(.round) { order: 2; flex: 1; min-height: 44px; }
-  .ask { width: calc(100vw - 2rem); } .ask .actions { flex-direction: column-reverse; align-items: stretch; } .ask .actions button { min-height: 44px; }
+  .ask { width: calc(100vw - 2rem); } .ask .actions { flex-direction: column-reverse; align-items: stretch; } .ask .actions button { min-height: 44px; } .ask .actions button:first-child { margin: 0; }
   .filters select { flex: 1; min-width: 0; }
   .field { grid-template-columns: minmax(0, 1fr); }
   .camera .body { padding-left: .85rem; } .camera > summary .muted { max-width: 45%; }

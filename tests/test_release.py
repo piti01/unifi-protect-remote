@@ -1,8 +1,11 @@
 import importlib.util
+import re
 from datetime import date
 from pathlib import Path
 
 import pytest
+
+from protect_remote import __version__
 
 PATH = Path(__file__).parent.parent / ".claude/skills/release/release.py"
 spec = importlib.util.spec_from_file_location("release", PATH)
@@ -39,3 +42,7 @@ def test_notes():
     assert release.notes(text, "Unreleased") == ""
     assert release.notes(text, "2026-12a") == "- Two"
     assert release.notes(text, "2026-12") == "- One"
+
+
+def test_compose_uses_the_image_of_this_version():
+    assert re.search(r"image: \S+:(\S+)", release.COMPOSE.read_text())[1] == __version__

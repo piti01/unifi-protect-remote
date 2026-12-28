@@ -1,5 +1,8 @@
 import asyncio
+import json
+import struct
 import time
+import zlib
 
 import pytest
 from conftest import until
@@ -7,8 +10,17 @@ from fake_protect import MP4
 
 from protect_remote import backup, protect
 from protect_remote.backup import Worker, kinds_of, wants
-from protect_remote.config import Cameras
-from protect_remote.protect import AuthError, CertificateChanged, Offline, ProtectClient, ProtectError
+from protect_remote.config import Cameras, Instance
+from protect_remote.protect import (
+    AuthError,
+    CertificateChanged,
+    Offline,
+    ProtectClient,
+    ProtectError,
+    decode_update,
+)
+
+DAY = 86400
 
 
 def done(store):
@@ -436,3 +448,103 @@ def test_mp4_check(tmp_path):
         file.write_bytes(bad)
         with pytest.raises(ProtectError):
             protect.check_mp4(file)
+
+
+async def synced_worker(inst, archive):
+    worker = Worker(inst, archive)
+    worker.client = ProtectClient(inst)
+    await worker.sync()
+    return worker
+
+
+def test_no_backfill_still_saves_what_comes_later(console, archive):
+    async def test(fake, inst):
+        fake.add_event(ago=60)
+        worker = await synced_worker(inst, archive)
+        assert archive.stats("home") == {}
+        fake.add_event(ago=-0.05, length=0.01)
+        await asyncio.sleep(0.2)
+        assert await worker.sync() == 1
+        await worker.client.close()
+
+    console(test, backfill_days=0)
+
+
+def test_a_long_outage_leaves_no_gap(console, archive):
+    async def test(fake, inst):
+        worker = await synced_worker(inst, archive)
+        archive.set("home:synced", time.time() - 14 * DAY)
+        archive.set("home:first", time.time() - 90 * DAY)
+        for days in (1, 6, 10, 13):
+            fake.add_event(ago=days * DAY)
+        # Not even if the selection is changed before the console is back.
+        inst.events.remove("audio")
+        assert await worker.sync() == 4
+        inst.events.remove("ring")  # nothing is downloaded yet
+        await worker.sync()
+        assert archive.stats("home")["pending"]["count"] == 4
+        await worker.client.close()
+
+    console(test)
+
+
+def test_an_unknown_certificate_is_remembered(console, archive, cert):
+    async def test(fake, inst):
+        with pytest.raises(Offline, match="not known yet"):
+            await ProtectClient(inst).cameras()
+        worker = await synced_worker(inst, archive)
+        assert inst.fingerprint == cert[2]
+        await worker.client.close()
+        inst.fingerprint = ""  # after a restart, from the same file
+        archive.set("home:certificate", json.dumps([inst.host, inst.port, "00" * 32]))
+        with pytest.raises(CertificateChanged):
+            await synced_worker(inst, archive)
+
+    console(test, fingerprint="")
+
+
+def test_strange_answers_of_a_console(console, archive):
+    async def test(fake, inst):
+        fake.cameras += [
+            None,
+            5,
+            {},
+            {"id": "../x"},
+            {"id": "cam9", "name": "a\nb" + "x" * 999, "recordingSettings": 5},
+        ]
+        good = fake.add_event()
+        for change in (
+            {"id": None},
+            {"id": "//"},
+            {"start": "1"},
+            {"end": 1e99},
+            {"smartDetectTypes": [5]},
+            {"camera": []},
+        ):
+            fake.events.append(good | change)
+        fake.events = [e for e in fake.events if isinstance(e["start"], int)]
+        worker = await synced_worker(inst, archive)
+        assert archive.stats("home")["pending"]["count"] == 1
+        cameras = archive.cameras("home")
+        assert set(cameras) == {"cam1", "cam2", "cam9"}
+        assert cameras["cam9"]["name"].startswith("abx")
+        assert len(cameras["cam9"]["name"]) == 200
+        await worker.client.close()
+
+    console(test)
+
+
+def test_strange_live_updates():
+    bomb = zlib.compress(bytes(50_000_000))
+    head = lambda size, deflated=0: struct.pack("!bbbbi", 1, 1, deflated, 0, size)  # noqa: E731
+    for data in (b"", b"x" * 7, head(-5) + b"{}", head(2) + b"[]", head(len(bomb), 1) + bomb):
+        with pytest.raises((struct.error, ValueError, zlib.error)):
+            decode_update(data)
+
+
+def test_try_again_does_not_wait(archive):
+    worker = Worker(Instance(id="home"), archive)
+    worker._back_off()
+    assert worker._hold > time.monotonic()
+    worker.retry()
+    assert worker._hold <= time.monotonic()

@@ -11,6 +11,7 @@ from pathlib import Path
 from . import alerts, config
 from .backup import Worker
 from .config import Config, Instance
+from .i18n import msg
 from .store import StorageError, Store
 
 log = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ class Service:
         self._changed = asyncio.Event()
 
     async def start(self) -> None:
+        self._limits()
         # A folder that is not available must not keep the consoles with other folders from starting.
         await self.store.open_storage(self.config.storage, self._own_storage(self.config), anyway=True)
         await self._restart()
@@ -54,6 +56,7 @@ class Service:
             config.save(self.path, new)
             removed = {i.id for i in self.config.instances} - {i.id for i in new.instances}
             self.config = new
+            self._limits()
             await self._restart()
             for key in removed:
                 if task := self._pruning.pop(key, None):
@@ -61,6 +64,9 @@ class Service:
                 self.space.pop(key, None)
                 self.store.forget(key)
             self._changed.set()  # the status shows at once what new limits mean
+
+    def _limits(self) -> None:
+        self.store.min_free = int(self.config.min_free_gb * 2**30)
 
     async def _restart(self) -> None:
         wanted = {i.id: i for i in self.config.instances if i.enabled}
@@ -87,7 +93,7 @@ class Service:
             self._checks[root] = asyncio.create_task(asyncio.to_thread(self.store.check_storage, root))
         done, _ = await asyncio.wait({self._checks[root]}, timeout=20)
         if not done:
-            return f"{root} does not respond", None
+            return msg("{path} does not respond", path=root), None
         check = self._checks.pop(root)
         err = check.exception()
         return (str(err), getattr(err, "space", None)) if err else ("", check.result())
@@ -125,11 +131,12 @@ class Service:
         # In the background: deleting on a slow share must not delay the alerts.
         running = key in self._pruning and not self._pruning[key].done()
         if clean and not running and space and key in self.workers:
-            self._pruning[key] = asyncio.create_task(self._prune(inst))
+            # There is a problem although the space is known: the storage is full.
+            self._pruning[key] = asyncio.create_task(self._prune(inst, bool(storage)))
 
-    async def _prune(self, inst: Instance) -> None:
+    async def _prune(self, inst: Instance, full: bool) -> None:
         try:
-            await self.store.prune(inst.id, inst.retention_days)
+            await self.store.prune(inst.id, inst.retention_days, inst.max_gb, full)
         except (StorageError, OSError) as err:
             log.error("[%s] clean-up: %s", inst.id, err)
         except Exception:

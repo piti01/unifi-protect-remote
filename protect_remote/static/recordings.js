@@ -4,7 +4,7 @@ import { $, api, ask, day, duration, format, h, icon, kindName, number, progress
 const DAY = 86400;
 const STEPS = [900, 3600, 3 * 3600, 6 * 3600, 12 * 3600, DAY, 2 * DAY, 7 * DAY, 28 * DAY]; // seconds per cell
 const MAX_CELLS = 170;
-const PER_PAGE = [25, 50, 100, 0]; // 0 is everything
+const PER_PAGE = [25, 50, 100, 1000];
 const BATCH = 200; // rows drawn at once, more follow while scrolling
 
 let favorite = null; // the favorite when the page was last shown
@@ -191,14 +191,14 @@ function timeline(onchange) {
 
 export async function recordingsPage(main, samePage = false) {
   if (!samePage) pageNumber = 0;
-  const status = await api("status");
-  const archived = [...new Set(status.archive.map((c) => c.instance))];
+  const [status, archive] = await Promise.all([api("status"), api("archive")]);
+  const archived = [...new Set(archive.map((c) => c.instance))];
   const consoles = [...status.instances, ...archived.filter((id) => !status.instances.some((i) => i.id === id))
     .map((id) => ({ id, name: id, removed: true }))];
   // Start with the favorite, also after it was changed. Otherwise stay where the user was.
   if (favorite !== status.favorite || !consoles.some((c) => c.id === filter.instance)) choose(consoles[0]?.id || "");
   favorite = status.favorite;
-  if (!status.archive.some((c) => c.instance === filter.instance && c.id === filter.camera)) filter.camera = "";
+  if (!archive.some((c) => c.instance === filter.instance && c.id === filter.camera)) filter.camera = "";
 
   const list = h("div");
   const pager = h("nav", { className: "pager", ariaLabel: t("Pages") });
@@ -217,7 +217,7 @@ export async function recordingsPage(main, samePage = false) {
   const kindSelect = h("select", { ariaLabel: t("Event"), onchange: (e) => { filter.kind = e.target.value; refresh(); } },
     option("", t("All events"), filter.kind), ...status.kinds.map((k) => option(k, kindName(k), filter.kind)));
   function fillCameras() {
-    const usable = status.archive.filter((c) => c.instance === filter.instance);
+    const usable = archive.filter((c) => c.instance === filter.instance);
     cameraSelect.replaceChildren(option("", t("All cameras"), filter.camera), ...usable.map((c) => option(c.id, c.name, filter.camera)));
   }
 
@@ -227,7 +227,7 @@ export async function recordingsPage(main, samePage = false) {
   } });
   const everythingName = h("span");
   const tools = h("div", { className: "tools" }, h("label", {}, everything, everythingName),
-    h("div", { className: "row" }, h("span", { className: "muted" }, t("Per page")), segments(PER_PAGE.map((n) => [n, n ? String(n) : t("all")]), perPage, (n) => {
+    h("div", { className: "row" }, h("span", { className: "muted" }, t("Per page")), segments(PER_PAGE.map((n) => [n, String(n)]), perPage, (n) => {
       perPage = n;
       load();
     })));
@@ -238,7 +238,7 @@ export async function recordingsPage(main, samePage = false) {
     everything.checked = here > 0 && here === clips.length;
     everything.indeterminate = here > 0 && here < clips.length;
     everything.disabled = !clips.length;
-    everythingName.textContent = perPage ? t("Select this page") : t("Select all");
+    everythingName.textContent = t("Select this page");
     list.querySelectorAll(".clip").forEach((el) => {
       const on = selected.has(Number(el.dataset.id));
       el.querySelector("input").checked = on;
@@ -248,7 +248,7 @@ export async function recordingsPage(main, samePage = false) {
   }
   drawBar = () => {
     bar.hidden = !selected.size && !working;
-    if (working) return bar.replaceChildren(working.node, ...(working.buttons || []));
+    if (working) return bar.replaceChildren(working.node);
     const bytes = [...selected.values()].reduce((sum, c) => sum + c.size, 0);
     bar.replaceChildren(
       h("span", { className: "grow" }, h("strong", {}, recordings(selected.size)), h("small", { className: "muted" }, size(bytes))),
@@ -262,7 +262,7 @@ export async function recordingsPage(main, samePage = false) {
     const names = { recordings: recordings(chosen.length), size: size(chosen.reduce((sum, c) => sum + c.size, 0)) };
     const hidden = chosen.filter((c) => !clips.some((other) => other.id === c.id)).length;
     const text = [t("This frees {size} and cannot be undone.", names), hidden && t("{n} of them are not on this page.", { n: number(hidden) })];
-    if (await ask(t("Delete {recordings}?", names), text.filter(Boolean).join(" "), [["delete", t("Delete"), "danger solid"]]) !== "delete") return;
+    if (await ask(t("Delete {recordings}?", names), text.filter(Boolean).join(" "), [["delete", t("Delete"), "danger solid", "trash"]]) !== "delete") return;
     working = progress();
     working.show(t("Deleting {recordings}…", names));
     drawBar();
@@ -305,7 +305,7 @@ export async function recordingsPage(main, samePage = false) {
   }
 
   function drawPager(count) {
-    const last = perPage ? Math.ceil(count / perPage) - 1 : 0;
+    const last = Math.ceil(count / perPage) - 1;
     const go = (n) => async () => { await load(n); tools.scrollIntoView(); };
     const arrow = (n, name, symbol) => h("button", { className: "round", title: name, ariaLabel: name, disabled: n < 0 || n > last, onclick: go(n) }, icon(symbol));
     // The first, the last and those around the current one.
@@ -363,49 +363,30 @@ export function recordingsTick(status) {
   reload();
 }
 
-/** The server first makes the file, then the browser downloads it. Both can be cancelled, which deletes the file. */
+/** The server puts the file together while the browser downloads it. */
 async function makeZip(ids) {
-  const mine = (working = progress());
-  mine.show(t("Creating ZIP file…"));
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  working = progress();
+  working.show(t("Downloading ZIP file…"));
   drawBar();
   try {
     const { id } = await api("zip", "POST", { ids });
-    let ended = false;
-    const cancel = h("button", { onclick: () => { ended = true; api("zip/" + id, "DELETE").catch(() => {}); finish(); } }, t("Cancel"));
-    // Usually it starts by itself. Browsers may block that, or the download may break off.
-    const save = h("a", { className: "button primary", href: "api/zip/" + id, download: "", hidden: true }, icon("download"), t("Save"));
-    mine.buttons = [save, cancel];
-    drawBar();
-    for (let started = false; !ended;) {
-      const { state, done, total, error } = await api(`zip/${id}/progress`);
-      if (ended) break;
-      const amount = t("{done} of {total}", { done: size(done), total: size(total) });
-      const part = total ? Math.min(done / total, 0.99) : null;
-      save.hidden = state !== "ready";
-      if (state === "failed") throw new Error(error);
-      if (state === "building") mine.show(t("Creating ZIP file…"), amount, part);
-      if (state === "sending") mine.show(t("Downloading ZIP file…"), amount, part);
-      if (state === "ready") mine.show(t("ZIP file is ready"), size(total), 1);
-      if (state === "ready" && !started) { started = true; save.click(); }
-      if (state === "sent") {
-        mine.buttons = [];
-        mine.show(t("ZIP file was downloaded"), size(total), 1);
-        drawBar();
-        await wait(1600);
-        break;
-      }
-      await wait(400);
+    h("a", { href: "api/zip/" + id, download: "" }).click();
+    // Browsers may ask first, and some then start again, so do not give up at once.
+    for (let idle = 0; ;) {
+      await wait(1000);
+      const { state, done, total } = await api(`zip/${id}/progress`);
+      if (state === "done") break;
+      idle = state === "running" ? 0 : idle + 1;
+      if (idle > (state === "failed" ? 3 : 60)) throw new Error(t("The download was cancelled."));
+      if (state === "running" && total) working.show(t("Downloading ZIP file…"), t("{done} of {total}", { done: size(done), total: size(total) }), Math.min(done / total, 0.99));
     }
-  } catch (err) { if (working === mine) toast(err.status === 404 ? t("The ZIP file was not fetched and has been deleted.") : err.message, true); }
-  finish();
-
-  function finish() {
-    if (working !== mine) return;
-    working = null; // the selection stays, to delete what was just downloaded
-    drawBar();
-  }
+    working.show(t("ZIP file was downloaded"), "", 1);
+    await wait(1600);
+  } catch (err) { toast(err.message, true); }
+  working = null; // the selection stays, to delete what was just downloaded
+  drawBar();
 }
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // --- player ---
 

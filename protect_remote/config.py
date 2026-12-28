@@ -12,13 +12,16 @@ from typing import Any
 
 import yaml
 
+from .i18n import LANGUAGES, msg
+
 # What a user can choose to back up. "audio" covers every sound alarm, "continuous" is 24/7 footage.
 EVENT_KINDS = [
     "motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring", "continuous",
 ]  # fmt: skip
 DEFAULT_KINDS = [k for k in EVENT_KINDS if k != "continuous"]
-ALERT_KINDS = ["offline", "no_video", "low_space", "storage"]
-LANGUAGES = ["en", "de"]
+ALERT_KINDS = ["offline", "no_video", "failed", "low_space", "storage"]
+VERSION = 2  # of the file, see _upgrade()
+MAX_TEXT = 1000  # characters of any single text
 
 
 class ConfigError(ValueError):
@@ -72,6 +75,7 @@ class Instance:
     skip_motion_seconds: float = 3  # how far apart the two may start
     backfill_days: float = 7
     retention_days: float = 30  # 0 keeps everything
+    max_gb: float = 0  # the oldest recordings go when this console needs more, 0 is unlimited
     poll_seconds: int = 120
     pause_seconds: float = 2
     parallel_downloads: int = 2
@@ -89,11 +93,13 @@ class Instance:
 
 @dataclass
 class Config:
+    version: int = VERSION
     host: str = "0.0.0.0"  # noqa: S104 - it is a server
     port: int = 8080
     storage: str = ""
     language: str = "en"  # of e-mails; the web interface follows the browser
-    zip_max_gb: float = 1  # largest ZIP file to download, 0 is unlimited
+    min_free_gb: float = 1  # the backup stops when less than this is free, so that a full disk never breaks the host
+    hosts: list[str] = field(default_factory=list)  # names under which a reverse proxy publishes the web interface
     smtp: Smtp = field(default_factory=Smtp)
     favorite: str = ""  # id of the console that the web interface shows first
     instances: list[Instance] = field(default_factory=list)
@@ -113,16 +119,41 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")
 
 
+def verify(data: Any) -> None:
+    """Refuse text that no setting, name or filter can need, wherever it is. Everything from outside passes here."""
+    todo = [data]
+    while todo:  # not recursive, because the depth comes from outside, too
+        value = todo.pop()
+        if isinstance(value, dict):
+            todo += [*value.keys(), *value.values()]
+        elif isinstance(value, list):
+            todo += value
+        elif isinstance(value, str) and (len(value) > MAX_TEXT or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value)):
+            raise ConfigError(msg("A text is longer than {n} characters or contains control characters", n=MAX_TEXT))
+
+
+def is_email(text: str) -> bool:
+    return bool(re.fullmatch(r"[^\s,;<>@]+@[^\s,;<>@]+", text))
+
+
+def _texts(value: Any, path: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str | int) for v in value):
+        raise ConfigError(msg("{where}: expected a list", where=path))
+    return [text for v in value if (text := str(v).strip())]
+
+
 def _build(cls: type, data: Any, where: str) -> Any:
     """Build dataclass `cls` from a plain dict, checking keys and scalar types."""
     if data is None:
         data = {}
     if not isinstance(data, dict):
-        raise ConfigError(f"{where}: expected a mapping")
+        raise ConfigError(msg("{where}: expected a mapping", where=where))
     defaults = cls()
     known = {f.name for f in fields(cls)}
     if unknown := set(data) - known:
-        raise ConfigError(f"{where}: unknown setting {', '.join(sorted(map(str, unknown)))}")
+        raise ConfigError(
+            msg("{where}: unknown setting {names}", where=where, names=", ".join(sorted(map(str, unknown))))
+        )
     values: dict[str, Any] = {}
     for key, value in data.items():
         default, path = getattr(defaults, key), f"{where}.{key}"
@@ -130,24 +161,28 @@ def _build(cls: type, data: Any, where: str) -> Any:
             continue
         if key == "instances":
             if not isinstance(value, list):
-                raise ConfigError(f"{path}: expected a list")
+                raise ConfigError(msg("{where}: expected a list", where=path))
             value = [_build(Instance, v, f"instances[{i}]") for i, v in enumerate(value)]
         elif hasattr(default, "__dataclass_fields__"):
             value = _build(type(default), value, path)
         elif isinstance(default, list):
-            if not isinstance(value, list):
-                raise ConfigError(f"{path}: expected a list")
-            value = [str(v).strip() for v in value if str(v).strip()]
+            value = _texts(value, path)
         elif isinstance(default, dict):
             if not isinstance(value, dict) or not all(isinstance(v, list) for v in value.values()):
-                raise ConfigError(f"{path}: expected a list for each camera")
-            value = {str(k): [str(v) for v in kinds] for k, kinds in value.items()}
+                raise ConfigError(msg("{where}: expected a list for each camera", where=path))
+            value = {str(k): _texts(kinds, path) for k, kinds in value.items()}
         elif isinstance(default, bool):
             if not isinstance(value, bool):
-                raise ConfigError(f"{path}: expected true or false")
+                raise ConfigError(msg("{where}: expected true or false", where=path))
         elif isinstance(default, int | float):
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value < 1e9:
-                raise ConfigError(f"{path}: expected a number of 0 or more")
+                raise ConfigError(msg("{where}: expected a number of 0 or more", where=path))
+            if isinstance(default, int):
+                if value != int(value):
+                    raise ConfigError(msg("{where}: expected a whole number", where=path))
+                value = int(value)
+        elif isinstance(value, bool) or not isinstance(value, str | int | float):
+            raise ConfigError(msg("{where}: expected a text", where=path))
         else:
             value = str(value) if key == "password" else str(value).strip()
         values[key] = value
@@ -156,7 +191,13 @@ def _build(cls: type, data: Any, where: str) -> Any:
 
 def parse(data: Any) -> Config:
     """Turn plain data (from YAML or the web UI) into a validated Config."""
+    verify(data)
     cfg = _build(Config, data, "config")
+    if not 1 <= cfg.port <= 65535 or not 1 <= cfg.smtp.port <= 65535:
+        raise ConfigError("port: must be between 1 and 65535")
+    cfg.hosts = [name.lower().rstrip(".") for name in cfg.hosts]
+    if not all(re.fullmatch(r"[a-z0-9.-]+", name) for name in cfg.hosts):
+        raise ConfigError("hosts: must be host names, without https:// and port")
     if cfg.storage and not Path(cfg.storage).is_absolute():
         raise ConfigError("storage: must be an absolute path")
     if cfg.language not in LANGUAGES:
@@ -167,42 +208,56 @@ def parse(data: Any) -> Config:
     for inst in cfg.instances:
         inst.name = inst.name or inst.host
         inst.id = slug(inst.id or inst.name)
-        label = f"instance {inst.name or '?'}"
+        label = msg("instance {name}", name=inst.name or "?")
         if not inst.id or inst.id in seen:
-            raise ConfigError(f"{label}: needs a unique name")
+            raise ConfigError(msg("{where}: needs a unique name", where=label))
         seen.add(inst.id)
         if inst.storage and not Path(inst.storage).is_absolute():
-            raise ConfigError(f"{label}: storage must be an absolute path")
+            raise ConfigError(msg("{where}: storage must be an absolute path", where=label))
         if not re.fullmatch(r"[A-Za-z0-9.-]+|[0-9A-Fa-f:]+", inst.host):
-            raise ConfigError(f"{label}: host must be a host name or IP address, without https://")
+            raise ConfigError(msg("{where}: host must be a host name or IP address, without https://", where=label))
         if not (inst.username and inst.password):
-            raise ConfigError(f"{label}: username and password are required")
+            raise ConfigError(msg("{where}: username and password are required", where=label))
         if not 1 <= inst.port <= 65535:
-            raise ConfigError(f"{label}: invalid port")
+            raise ConfigError(msg("{where}: invalid port", where=label))
         if inst.tls not in ("pin", "verify", "skip"):
-            raise ConfigError(f"{label}: tls must be pin, verify or skip")
+            raise ConfigError(msg("{where}: tls must be pin, verify or skip", where=label))
         inst.fingerprint = inst.fingerprint.replace(":", "").lower()
         if not re.fullmatch(r"([0-9a-f]{64})?", inst.fingerprint):
-            raise ConfigError(f"{label}: fingerprint must be a SHA-256 hash")
+            raise ConfigError(msg("{where}: fingerprint must be a SHA-256 hash", where=label))
         if inst.cameras.mode not in ("exclude", "include"):
-            raise ConfigError(f"{label}: cameras.mode must be exclude or include")
+            raise ConfigError(msg("{where}: cameras.mode must be exclude or include", where=label))
         if bad := set(inst.events).union(*inst.camera_events.values()) - set(EVENT_KINDS):
-            raise ConfigError(f"{label}: unknown events {', '.join(sorted(bad))}")
-        if any("@" not in a or re.search(r"[\s,<>]", a) for a in inst.alerts.to):
-            raise ConfigError(f"{label}: alerts.to contains an invalid e-mail address")
+            raise ConfigError(msg("{where}: unknown events {names}", where=label, names=", ".join(sorted(bad))))
+        if not all(map(is_email, inst.alerts.to)):
+            raise ConfigError(msg("{where}: alerts.to contains an invalid e-mail address", where=label))
         if bad := set(inst.alerts.send) - set(ALERT_KINDS):
-            raise ConfigError(f"{label}: unknown alerts {', '.join(sorted(bad))}")
+            raise ConfigError(msg("{where}: unknown alerts {names}", where=label, names=", ".join(sorted(bad))))
         inst.alerts.low_space_percent = min(100, inst.alerts.low_space_percent)
         # A long time would drop motion that has nothing to do with the detection.
         inst.skip_motion_seconds = min(60, inst.skip_motion_seconds)
         # Protects the console from a typo such as poll_seconds: 0.
-        inst.poll_seconds = max(15, int(inst.poll_seconds))
-        inst.parallel_downloads = min(16, max(1, int(inst.parallel_downloads)))
+        inst.poll_seconds = max(15, inst.poll_seconds)
+        inst.parallel_downloads = min(16, max(1, inst.parallel_downloads))
     # There is always exactly one favorite. The first console becomes it and stays it when others are added.
     cfg.favorite = slug(cfg.favorite)
     if cfg.favorite not in seen:
         cfg.favorite = cfg.instances[0].id if cfg.instances else ""
     return cfg
+
+
+def _upgrade(data: Any) -> Any:
+    """Bring a file of an older version up to date, before unknown settings are refused."""
+    if isinstance(data, dict) and data.get("version") is None:  # until 2026-12g
+        data.pop("zip_max_gb", None)
+        instances = data.get("instances")
+        for inst in instances if isinstance(instances, list) else []:
+            alerts = inst.get("alerts") if isinstance(inst, dict) else None
+            send = alerts.get("send") if isinstance(alerts, dict) else None
+            if send and isinstance(send, list):  # a new alert is on, unless someone has switched off all of them
+                send.append("failed")
+        data["version"] = VERSION
+    return data
 
 
 def load(path: Path) -> Config:
@@ -212,9 +267,9 @@ def load(path: Path) -> Config:
     except FileNotFoundError:
         return Config()
     try:
-        return parse(yaml.safe_load(text))
+        return parse(_upgrade(yaml.safe_load(text)))
     except yaml.YAMLError as err:
-        raise ConfigError(f"{path} is not valid YAML: {err}") from err
+        raise ConfigError(msg("{path} is not valid YAML: {reason}", path=path, reason=str(err))) from err
 
 
 def save(path: Path, cfg: Config) -> None:

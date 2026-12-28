@@ -106,12 +106,12 @@ export const act = (fn) => async (event) => {
   }
 };
 
-/** Ask before something important happens. `choices` is [[value, text, class], ...]. Resolves to a value, or null for cancel. */
+/** Ask before something important happens. `choices` is [[value, text, class, icon], ...]. Resolves to a value, or null for cancel. */
 export function ask(title, text, choices) {
   return new Promise((resolve) => {
     const box = h("dialog", { className: "ask", ariaLabel: title }, h("h2", {}, title), h("p", {}, text),
       h("div", { className: "actions" }, h("button", { onclick: () => box.close() }, t("Cancel")),
-        choices.map(([value, label, className]) => h("button", { className, onclick: () => box.close(value) }, label))));
+        choices.map(([value, label, className, symbol]) => h("button", { className, onclick: () => box.close(value) }, icon(symbol), label))));
     const leave = () => box.close();
     addEventListener("hashchange", leave);
     box.addEventListener("close", () => { removeEventListener("hashchange", leave); box.remove(); resolve(box.returnValue || null); });

@@ -12,8 +12,8 @@ from bisect import bisect_left
 from functools import partial
 from pathlib import Path
 
-from .config import Instance
-from .protect import AuthError, CertificateChanged, Offline, ProtectClient, ProtectError
+from .config import EVENT_KINDS, Instance
+from .protect import AuthError, CertificateChanged, Offline, ProtectClient, ProtectError, fetch_fingerprint
 from .store import StorageError, Store
 
 log = logging.getLogger(__name__)
@@ -39,8 +39,7 @@ def kinds_of(event: dict) -> list[str]:
 
 def wants(events: list[str], kinds: list[str]) -> bool:
     """Detections of a type this version does not know are kept, never dropped silently."""
-    known = {"motion", "person", "vehicle", "animal", "package", "licensePlate", "face", "audio", "ring"}
-    return bool(set(kinds) & set(events)) or (bool(events) and not set(kinds) & known)
+    return bool(set(kinds) & set(events)) or (bool(events) and not set(kinds) & set(EVENT_KINDS))
 
 
 class Worker:
@@ -79,6 +78,11 @@ class Worker:
         if self.error:
             self.error = ""
             self._retry.set()
+
+    def retry(self) -> None:
+        """Someone does not want to wait for the growing delay after failed downloads."""
+        self._hold = 0.0
+        self.wake()
 
     async def run(self) -> None:
         self.client = ProtectClient(self.inst)
@@ -128,6 +132,8 @@ class Worker:
     async def sync(self) -> int:
         """Queue every wanted event since the last successful check. Returns the number of new clips."""
         inst, store, now = self.inst, self.store, time.time()
+        if inst.tls == "pin" and not inst.fingerprint:
+            await self._pin()
         if now - self._cameras_at > 3600:
             store.set_cameras(inst.id, await self.client.cameras())
             self._cameras_at = now
@@ -137,18 +143,25 @@ class Worker:
                   if inst.cameras.wants(c) and cam["mode"] != "never"}  # fmt: skip
 
         days = min(inst.backfill_days, inst.retention_days or inst.backfill_days)
-        oldest = now - days * DAY
         selection = json.dumps([inst.cameras.mode, sorted(inst.cameras.ids), sorted(inst.events), days])
         if inst.camera_events:
             selection += json.dumps(inst.camera_events, sort_keys=True)
         if inst.skip_motion:
             selection += json.dumps(["skip_motion", inst.skip_motion_seconds])
+        first, synced = (float(store.get(self.key(name), "0")) for name in ("first", "synced"))
         if store.get(self.key("selection")) != selection:
-            store.drop_pending(inst.id)
+            # `backfill_days` limits only the first look. What we knew of, but had not saved yet, is looked up again.
+            missing = min(synced - OVERLAP if synced else now, store.oldest_pending(inst.id) or now)
+            first = min(now - days * DAY, max(first, missing))
+            store.set(self.key("first"), first)
             store.unset(self.key("synced"))
-        synced = float(store.get(self.key("synced"), "0")) or oldest
+            store.drop_pending(inst.id)
+            store.set(self.key("selection"), selection)
+            synced = 0.0
         full = now - self._full_check > 3600
-        begin = max(oldest, synced - (DAY if full else OVERLAP))
+        # After an outage of any length everything is fetched that would not expire at once.
+        kept = now - inst.retention_days * DAY if inst.retention_days else 0
+        begin = max(first, kept, synced - (DAY if full else OVERLAP))
 
         rows, running = [], now
         window = round(inst.skip_motion_seconds * 1000) if inst.skip_motion else 0  # in ms, like the events
@@ -191,7 +204,6 @@ class Worker:
                     rows.append(self._row(name, cameras[key], ["continuous"], start, start + CONTINUOUS))
 
         added = store.add(rows)
-        store.set(self.key("selection"), selection)
         # Events that are still running are looked up again, but one that never ends must not hold us back.
         store.set(self.key("synced"), max(running, now - DAY))
         store.set(self.key("contact"), time.time())
@@ -200,6 +212,15 @@ class Worker:
         if added:
             log.info("[%s] %d new clips", inst.id, added)
         return added
+
+    async def _pin(self) -> None:
+        """Remember the certificate at the first contact, in the index: a file written by hand stays as it is."""
+        inst, key = self.inst, self.key("certificate")
+        saved = json.loads(self.store.get(key, "[]"))
+        if saved[:2] != [inst.host, inst.port]:
+            saved = [inst.host, inst.port, await fetch_fingerprint(inst.host, inst.port)]
+            self.store.set(key, json.dumps(saved))
+        inst.fingerprint = saved[2]
 
     def _row(self, event: str, camera: dict, kinds: list[str], start: float, end: float) -> tuple:
         now = time.time()
@@ -229,7 +250,7 @@ class Worker:
         while True:
             held = self._hold - time.monotonic()
             if held > 0 or (self._trouble and slot):
-                await asyncio.sleep(max(1, held))
+                await asyncio.sleep(1)  # not for all of it, because of retry()
                 continue
             clip = self.store.next_pending(self.inst.id, self.current) if self.online else None
             if clip is None:

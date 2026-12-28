@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+**Before you update**
+
+- `compose.yaml` publishes the port only on this computer (`127.0.0.1`), because there is no login yet. Change `ports`
+  if others in your network should connect. It also names an exact version now instead of `latest`.
+- Behind a reverse proxy that passes on its own host name, add this name to `hosts` in `config.yaml`. Unknown names are
+  refused, so that foreign websites cannot pose as this server.
+
+**Recordings**
+
+- Fixed: with `backfill_days: 0`, nothing was ever saved. It now means "only new ones".
+- Fixed: after an outage longer than `backfill_days`, older recordings were missing without a notice.
+- Fixed: once the storage was full, nothing expired any more, and the backup never continued by itself.
+- New alert when the console does not deliver recordings even after several attempts. It is on by default.
+- New limits: `max_gb` for the recordings of a console, and `min_free_gb` for the space that always stays free.
+- "Try again" starts at once, also after failed downloads.
+
+**Security**
+
+- The certificate of a console is always checked, also if `fingerprint` is empty in a file written by hand.
+- A stored password must be entered again before it is used without a certificate check or encryption.
+- Symbolic links in the storage are not followed. All input is checked, also the answers of a console.
+- A folder that was used before is not marked as mounted again when you switch back to it.
+- E-mail passwords with umlauts work, and every failed e-mail is shown in the status.
+- A web port that cannot work is refused. The health check of the container uses the configured port.
+
+**Web interface**
+
+- ZIP files are streamed again, without a temporary file and without a limit. Several recordings are still read at once.
+  `zip_max_gb` is gone.
+- Lists show up to 1000 recordings per page instead of all. The status is updated every 5 seconds.
+- Large archives no longer slow down the status.
+- Clearer buttons when you are asked whether to keep or delete recordings.
+
 ## 2026-12g
 
 - ZIP files are made on the server first and then downloaded at full speed. Several recordings are read at once, which is

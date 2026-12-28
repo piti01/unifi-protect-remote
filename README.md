@@ -14,7 +14,8 @@ the status, and the settings of a console](docs/animation.webp)
 - **Gentle on the console.** Few parallel downloads, a bandwidth limit and pauses. No polling storms, no endless
   retries.
 - **Several consoles**, each with its own cameras, events, retention and alert recipients. Events can differ per camera.
-- **Alerts by e-mail** when the connection is lost, no new recordings arrive or the storage fails.
+- **Alerts by e-mail** when the connection is lost, no new recordings arrive, a camera
+  does not deliver or the storage fails.
 - **Web interface** in English and German to set everything up, find recordings on a timeline, watch them and download
   them, one by one or as a ZIP file.
 - **Small.** Two Python dependencies, about 50 MB of memory, no database server, no ffmpeg, no rclone.
@@ -33,13 +34,14 @@ mkdir -p config backup && sudo chown 1000:1000 config backup
 docker compose up -d
 ```
 
-Open `http://<server>:8080`. The setup assistant does the rest. Set your time zone in `compose.yaml`; it is used in
-file names. To store recordings on a NAS, mount the share on the host and replace `./backup` with its path. Keep
-`config` on a local disk, because it contains an SQLite file.
+Open `http://localhost:8080` on this computer. The setup assistant does the rest. There is no login yet, so other
+computers cannot connect at first. From another one, use `ssh -L 8080:localhost:8080 <server>`, a reverse proxy with a
+login, or change `ports` in `compose.yaml` if everyone in your network may use it. Set your time zone in
+`compose.yaml`; it is used in file names. To store recordings on a NAS, mount the share on the host and replace
+`./backup` with its path. Keep `config` on a local disk, because it contains an SQLite file.
 
-This uses the image of the latest release, `ghcr.io/piti01/unifi-protect-remote:latest`, for amd64 and arm64. To
-update, run `docker compose pull && docker compose up -d`. While the repository or its package is private, run
-`docker login ghcr.io` first, with a personal access token that has the `read:packages` scope.
+`compose.yaml` names the image of one release, for amd64 and arm64. To update, run
+`git pull && docker compose pull && docker compose up -d`.
 
 ### Without Docker
 
@@ -76,7 +78,8 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | --- | --- |
 | `favorite` | ID of the console that the web interface shows first. The first console is the favorite until you click the star of another one in the settings. |
 | `storage` | Folder for recordings. Inside a console, it sets a separate folder for this console; empty means the one for all. Recordings that already exist stay in their old folder and remain available. |
-| `zip_max_gb` | Largest ZIP file to download, 1 GB by default. 0 is unlimited. The file is made in the folder of `config.yaml` first, so this much space is needed there for a short time. It is deleted after the download, when you cancel, or after ten minutes without a download, and never survives a restart. |
+| `min_free_gb` | The backup stops when less than this is free in the storage folder, 1 GB by default. |
+| `hosts` | Names under which a reverse proxy publishes the web interface. Addresses and names that exist only in a local network, such as `nas` or `nas.local`, always work. Others are refused, so that no foreign website can pose as this server. |
 | `cameras.mode: exclude` | Default. Everything except the listed cameras. New cameras are backed up automatically. |
 | `cameras.mode: include` | Only the listed cameras. New ones have to be added by hand. |
 | `events` | Which detections to back up. Unknown new types are backed up as well, never dropped silently. |
@@ -86,11 +89,13 @@ restart the service, or use the web interface. [config.example.yaml](config.exam
 | `parallel_downloads` | Downloads at the same time, 2 by default. Set 1 for a console at its limit. |
 | `max_mbit` | Bandwidth limit for all downloads of a console together, 100 Mbit/s by default. 0 is unlimited. |
 | `language` | Language of e-mails, `en` or `de`. The web interface follows the browser and can be switched at the top. |
-| `backfill_days` | How far back existing recordings are fetched. |
+| `backfill_days` | How far back existing recordings are fetched at the first contact. 0 fetches only new ones. After an outage, everything that was missed is fetched. |
 | `retention_days` | How long recordings are kept, counted back from the **newest recording**. |
+| `max_gb` | Space for the recordings of a console. If it needs more, the oldest ones are deleted. 0, the default, is unlimited. |
 
 Retention is counted from the newest recording on purpose. If the console is gone, nothing new arrives, and so
-nothing expires. Recordings that are deleted on the console are never deleted here.
+nothing expires. If the storage is full, recordings that wait for space count as well, so that old ones still make room.
+Recordings that are deleted on the console are never deleted here.
 
 When you remove a console or stop backing up a camera, the web interface asks whether to keep or delete the recordings.
 Kept ones of a removed console no longer expire. Recordings that you delete here stay deleted: they are not fetched from
@@ -102,6 +107,7 @@ the console again, unless you remove the console and add it anew.
 | --- | --- |
 | Connection lost | The console has not answered for `offline_minutes`. |
 | No new recordings | The newest recording is older than `no_video_hours`. Raise this for quiet places. |
+| Recordings not fetched | The console did not deliver recordings, even after 8 attempts. Shown for a day. |
 | Storage almost full | Only `low_space_percent` of the storage of this console is free, 10 by default. The backup continues, and the storage bar in the status changes color. |
 | Storage problem | The share is not mounted, the disk is full or does not respond. |
 

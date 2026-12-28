@@ -10,7 +10,7 @@ const stateName = (state) => ({
   connected: t("Connected"), connecting: t("Connecting…"), searching: t("Looking for recordings…"),
   disconnected: t("Not connected"), paused: t("Paused"),
 })[state];
-const problemName = (kind) => ({ offline: t("Connection lost"), no_video: t("No new recordings"), low_space: t("Storage almost full"), storage: t("Storage problem") })[kind];
+const problemName = (kind) => ({ offline: t("Connection lost"), no_video: t("No new recordings"), failed: t("Recordings not fetched"), low_space: t("Storage almost full"), storage: t("Storage problem") })[kind];
 
 function consoleCard(i, kinds) {
   const fact = (name, value) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
@@ -63,8 +63,7 @@ let page = "";
 function schedule(status) {
   clearTimeout(timer);
   if (status?.setup) return;
-  const lively = status?.instances.some((i) => ["connecting", "searching"].includes(i.state) || i.current.length);
-  timer = setTimeout(() => refresh().catch(() => schedule()), page === "#/status" && lively ? 2000 : 10000);
+  timer = setTimeout(() => refresh().catch(() => schedule()), 5000);
 }
 
 /** Update what changes by itself, without disturbing the page. */

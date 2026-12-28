@@ -162,7 +162,7 @@ def check() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     direct = project["project"]["dependencies"] + project["project"]["optional-dependencies"]["dev"]
     workflows = "".join(f.read_text() for f in (ROOT / ".github/workflows").glob("*.yml"))
-    actions = sorted(set(re.findall(r"uses: ([\w-]+/[\w-]+)@v(\d+)", workflows)))
+    actions = sorted(set(re.findall(r"uses: ([\w-]+/[\w-]+)@[0-9a-f]{40} # v(\d+)", workflows)))
     installed = sorted({(d.name, d.version) for d in distributions() if d.name != project["project"]["name"]})
     jobs = {
         "UniFi Protect": [(check_private_api,), (check_official_api,)],

@@ -6,10 +6,20 @@ from pathlib import Path
 
 import pytest
 
-from protect_remote.i18n import catalog, translate
+from protect_remote.i18n import catalog, msg, translate
 
 ROOT = Path(__file__).parent.parent / "protect_remote"
-ERRORS = {"BadInput", "ConfigError", "StorageError", "ProtectError", "Offline", "NoAnswer", "AuthError"}
+MESSAGES = {"msg", "_failed", "tr"}  # their first text is the key
+ERRORS = {
+    "BadInput",
+    "ConfigError",
+    "StorageError",
+    "ProtectError",
+    "Offline",
+    "NoAnswer",
+    "AuthError",
+    "UnknownHost",
+}
 
 # Written by the system or put together elsewhere.
 OTHER = {
@@ -33,7 +43,7 @@ def literal(node):
 def server_texts():
     for file in ROOT.glob("*.py"):
         for node in ast.walk(ast.parse(file.read_text("utf-8"))):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ERRORS | {"tr"}:
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ERRORS | MESSAGES:
                 for arg in node.args[:2]:
                     if text := literal(arg):
                         yield text
@@ -46,7 +56,6 @@ def server_texts():
     for node in ast.walk(tree):
         if id(node) not in nested and re.match(r"[A-Z].* ", literal(node) or ""):
             yield literal(node)
-    yield "{} does not respond"
 
 
 def page_texts():
@@ -73,11 +82,17 @@ def test_placeholders_match():
     ("text", "german"),
     [
         ("Incomplete video file", "Unvollständige Videodatei"),
-        ("Less than 1 GiB free in /backup", "Weniger als 1 GiB frei in /backup"),
-        ("Last contact: never. Login failed: HTTP 500", "Letzter Kontakt: nie. Anmeldung fehlgeschlagen: HTTP 500"),
+        (msg("Less than {n} GB free in {path}", n="1", path="/{b}"), "Weniger als 1 GB frei in /{b}"),
+        (
+            msg(
+                "Last contact: {when}. {reason}", when="never", reason=msg("Login failed: HTTP {status}", status=500)
+            ),
+            "Letzter Kontakt: nie. Anmeldung fehlgeschlagen: HTTP 500",
+        ),
         ("something from the system", "something from the system"),
     ],
 )
 def test_finished_messages_are_recognised(text, german):
+    text = str(Exception(text))  # as it arrives from an error
     assert translate(text, "de") == german
     assert translate(text, "en") == translate(text, "xx") == text

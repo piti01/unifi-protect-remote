@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 INIT, PYPROJECT, CHANGELOG = ROOT / "protect_remote/__init__.py", ROOT / "pyproject.toml", ROOT / "CHANGELOG.md"
+COMPOSE = ROOT / "compose.yaml"  # names the image of exactly this release
 
 
 def next_version(tags: list[str], today: date) -> str:
@@ -117,13 +118,14 @@ def build() -> None:
     print(f"Building {version}")
     check()
 
-    files = (INIT, PYPROJECT, CHANGELOG)
+    files = (INIT, PYPROJECT, CHANGELOG, COMPOSE)
     before = {file: file.read_text() for file in files}
     try:
         INIT.write_text(re.sub(r'__version__ = ".*"', f'__version__ = "{version}"', before[INIT]))
         PYPROJECT.write_text(
             re.sub(r'^version = ".*"', f'version = "{python_version(version)}"', before[PYPROJECT], flags=re.M)
         )
+        COMPOSE.write_text(re.sub(r"(image: \S+:)\S+", rf"\g<1>{version}", before[COMPOSE]))
         CHANGELOG.write_text(changelog.replace("## Unreleased", f"## Unreleased\n\n## {version}", 1))
         shutil.rmtree(ROOT / "dist", ignore_errors=True)
         shutil.rmtree(ROOT / "build", ignore_errors=True)  # stale files would end up in the wheel

@@ -1,14 +1,16 @@
 services:
   protect-remote:
-    # The latest release. Replace "latest" with a version such as 2026-12 to decide about updates yourself.
-    image: ghcr.io/piti01/unifi-protect-remote:latest
+    # Exactly this version. To update, get the new version of this file, or change the number.
+    image: ghcr.io/piti01/unifi-protect-remote:2026-12g
     build: .                 # used if the image cannot be pulled, or with: docker compose up -d --build
     restart: unless-stopped
     user: "1000:1000"        # must be able to write to both folders below
     environment:
       TZ: Europe/Berlin      # used in file names and e-mails
     ports:
-      - "8080:8080"          # no login yet: use "127.0.0.1:8080:8080" behind a reverse proxy
+      # Only this computer, because there is no login yet. Put a reverse proxy with a login in front, or use
+      # "8080:8080" if everyone in your network may watch and delete recordings.
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./config:/config     # settings and index, keep this on a local disk
       - ./backup:/backup     # recordings: a local folder or a mounted SMB/NFS share

@@ -2,9 +2,11 @@ import stat
 from pathlib import Path
 
 import pytest
+import yaml
 
 from protect_remote import config
 from protect_remote.config import Cameras, ConfigError
+from protect_remote.health import address
 
 INSTANCE = {"name": "My Home", "host": "192.168.1.1", "username": "u", "password": "p"}
 
@@ -55,7 +57,12 @@ def test_broken_file_is_reported_and_kept(tmp_path):
         ({"retention_days": -1}, "0 or more"),
         ({"retention_days": "30"}, "expected a number"),
         ({"enabled": "no"}, "true or false"),
-        ({"alerts": {"to": ["a@b.c\nBcc: x@y.z"]}}, "invalid e-mail"),
+        ({"alerts": {"to": ["a@b.c\nBcc: x@y.z"]}}, "control characters"),
+        ({"alerts": {"to": ["a@b.c, x@y.z"]}}, "invalid e-mail"),
+        ({"name": "x" * 1001}, "longer than 1000"),
+        ({"username": {"a": 1}}, "expected a text"),
+        ({"cameras": {"ids": [{}]}}, "expected a list"),
+        ({"port": 443.5}, "whole number"),
         ({"alerts": {"send": ["ofline"]}}, "unknown alerts ofline"),
         ({"fingerprint": "abc"}, "SHA-256"),
         ({"tls": "maybe"}, "tls must be"),
@@ -66,6 +73,40 @@ def test_broken_file_is_reported_and_kept(tmp_path):
 def test_mistakes_are_named(change, message):
     with pytest.raises(ConfigError, match=message):
         config.parse({"instances": [INSTANCE | change]})
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"port": 0}, "port: must be"),
+        ({"port": 99999}, "port: must be"),
+        ({"smtp": {"port": 99999}}, "port: must be"),
+        ({"hosts": ["https://x"]}, "hosts: must be"),
+    ],
+)
+def test_mistakes_outside_of_consoles_are_named(change, message):
+    with pytest.raises(ConfigError, match=message):
+        config.parse(change)
+
+
+def test_a_file_of_an_older_version_is_upgraded(tmp_path):
+    file = tmp_path / "config.yaml"
+    old = [INSTANCE | {"name": n, "alerts": {"send": send}} for n, send in (("a", ["offline"]), ("b", []))]
+    file.write_text(yaml.safe_dump({"zip_max_gb": 1, "instances": old}))
+    cfg = config.load(file)
+    assert [i.alerts.send for i in cfg.instances] == [["offline", "failed"], []]
+    cfg.instances[0].alerts.send = ["offline"]  # switched off after the upgrade
+    config.save(file, cfg)
+    assert config.load(file) == cfg
+    for broken in ("instances: 5", "instances: [5]", "instances: [{alerts: 5}]", "[1]"):
+        file.write_text(broken)
+        with pytest.raises(ConfigError):
+            config.load(file)
+
+
+def test_health_check_uses_the_configured_address():
+    assert address(config.Config()) == "http://127.0.0.1:8080/healthz"
+    assert address(config.Config(host="::", port=99)) == "http://[::1]:99/healthz"
 
 
 def test_names_must_be_unique():
@@ -99,5 +140,5 @@ def test_example_file_is_valid():
     cfg = config.load(Path(__file__).parent.parent / "config.example.yaml")
     default = config.Instance()
     for name in ("cameras", "events", "backfill_days", "retention_days", "poll_seconds", "pause_seconds", "max_mbit",
-                 "parallel_downloads", "camera_events", "skip_motion", "skip_motion_seconds"):  # fmt: skip
+                 "parallel_downloads", "camera_events", "skip_motion", "skip_motion_seconds", "max_gb"):  # fmt: skip
         assert getattr(cfg.instances[0], name) == getattr(default, name), name

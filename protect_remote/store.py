@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from .config import slug
+from .i18n import msg
 
 log = logging.getLogger(__name__)
 
 MARKER = ".protect-remote"
-MIN_FREE = 1 << 30  # keep 1 GiB free, so that a full disk never breaks the host
 NAME = re.compile(r"(\d{8}T\d{6}[+-]\d{4})_(\d+)s_([A-Za-z-]+)_([A-Za-z0-9]+)_([A-Za-z0-9-]+)\.mp4")
 
 SCHEMA = """
@@ -43,10 +43,14 @@ CREATE TABLE IF NOT EXISTS clips (
     UNIQUE (instance, event)
 );
 CREATE INDEX IF NOT EXISTS clips_by_status ON clips (status, start);
-CREATE INDEX IF NOT EXISTS clips_by_instance ON clips (instance, status, start);
+DROP INDEX IF EXISTS clips_by_instance;  -- until 2026-12g
+CREATE INDEX IF NOT EXISTS clips_of_instance ON clips (instance, status, start, size);
 CREATE TABLE IF NOT EXISTS cameras (instance TEXT, id TEXT, name TEXT, mode TEXT, PRIMARY KEY (instance, id));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
+
+
+DELETED = "UPDATE clips SET status='deleted', root=NULL, path=NULL, size=0 WHERE id=?"
 
 
 class StorageError(Exception):
@@ -55,8 +59,32 @@ class StorageError(Exception):
     space: tuple[int, int] | None = None  # free and total bytes, if it only is full
 
 
-def _open_folder(root: Path) -> list[tuple]:
-    """Mark a folder as mounted and list the recordings in it, as rows for the index. Blocking."""
+def _failed(text: str, err: OSError, path: str = "") -> StorageError:
+    return StorageError(msg(text, reason=err.strerror or str(err), path=path))
+
+
+def _not_mounted(root: Path) -> StorageError:
+    return StorageError(
+        msg(
+            "{path} is not mounted (file {file} is missing). "
+            "If the folder is really meant to be empty, create that file.",
+            path=root, file=MARKER,
+        )
+    )  # fmt: skip
+
+
+def is_recording(path: Path) -> bool:
+    """Not a symbolic link: whoever can write to the storage must not make us hand out other files of this server."""
+    return path.is_file() and not path.is_symlink()
+
+
+def _open_folder(root: Path, known: bool) -> list[tuple]:
+    """Mark a folder as mounted and list the recordings in it, as rows for the index. Blocking.
+
+    A folder that was used before must still have its mark, or a share that is not mounted would get a new one.
+    """
+    if known and not (root / MARKER).is_file():
+        raise _not_mounted(root)
     root.mkdir(parents=True, exist_ok=True)
     (root / MARKER).write_text("Marks this folder as mounted. Do not delete.\n")
     rows = []
@@ -64,7 +92,7 @@ def _open_folder(root: Path) -> list[tuple]:
         for file in files:
             parts = Path(folder, file).relative_to(root).parts
             match = NAME.fullmatch(file)
-            if not match or len(parts) != 4:
+            if not match or len(parts) != 4 or not is_recording(Path(folder, file)):
                 continue
             when, seconds, kinds, camera, event = match.groups()
             start = datetime.strptime(when, "%Y%m%dT%H%M%S%z").timestamp()
@@ -87,6 +115,7 @@ class Store:
         if "root" not in [c["name"] for c in self.db.execute("PRAGMA table_info(clips)")]:  # until 2026-12d
             self.db.execute("ALTER TABLE clips ADD COLUMN root TEXT")
             self.db.execute("UPDATE clips SET root=? WHERE status='done'", (self.get("storage") or None,))
+        self.min_free = 1 << 30
         self.root: Path | None = None
         self.roots: dict[str, Path] = {}  # of consoles with a folder of their own
 
@@ -120,12 +149,15 @@ class Store:
         root = Path(default) if default else None
         wanted = {str(path) for path in [*roots.values(), root] if path}
         opened = {str(Path(p)) for p in json.loads(self.get("storages", "[]")) or [self.get("storage")] if p}
+        known = opened | set(json.loads(self.get("known_storages", "[]")))
         found = {}
         for path in sorted(wanted - opened):
             try:
-                found[path] = await asyncio.to_thread(_open_folder, Path(path))
-            except OSError as err:
-                error = StorageError(f"Cannot write to {path}: {err.strerror}")
+                found[path] = await asyncio.to_thread(_open_folder, Path(path), path in known)
+            except (OSError, StorageError) as err:
+                error = (
+                    err if isinstance(err, StorageError) else _failed("Cannot write to {path}: {reason}", err, path)
+                )
                 if not anyway:
                     raise error from err
                 log.error("%s", error)
@@ -134,6 +166,7 @@ class Store:
         for path, rows in found.items():
             self._adopt(Path(path), rows)
         self.set("storages", json.dumps(sorted(wanted)))
+        self.set("known_storages", json.dumps(sorted(known | wanted)))
 
     def _adopt(self, root: Path, rows: list[tuple]) -> None:
         """Index the recordings found in a folder, e.g. after the server was reinstalled or the folder moved."""
@@ -151,17 +184,14 @@ class Store:
         if not root:
             raise StorageError("No storage folder configured")
         if not (root / MARKER).is_file():
-            raise StorageError(
-                f"{root} is not mounted (file {MARKER} is missing). "
-                f"If the folder is really meant to be empty, create that file."
-            )
+            raise _not_mounted(root)
 
     def check_storage(self, root: Path | None) -> tuple[int, int]:
         """Raise unless recordings can be written. Returns the free and the total space in bytes."""
         self.check_mounted(root)
         usage = shutil.disk_usage(root)
-        if usage.free < MIN_FREE:
-            error = StorageError(f"Less than 1 GiB free in {root}")
+        if usage.free < self.min_free:
+            error = StorageError(msg("Less than {n} GB free in {path}", n=f"{self.min_free / 2**30:g}", path=root))
             error.space = usage.free, usage.total
             raise error
         return usage.free, usage.total
@@ -227,6 +257,20 @@ class Store:
         self.db.execute("DELETE FROM cameras WHERE instance=?", (instance,))
         self.db.execute("DELETE FROM meta WHERE substr(key, 1, ?)=?", (len(instance) + 1, f"{instance}:"))
 
+    def oldest_pending(self, instance: str) -> float | None:
+        return self.db.execute(
+            "SELECT min(start) FROM clips WHERE instance=? AND status IN ('pending', 'failed')", (instance,)
+        ).fetchone()[0]
+
+    def failing(self, instance: str) -> tuple[int, str]:
+        """How many recordings were given up during the last day, and the names of their cameras."""
+        rows = self.db.execute(
+            "SELECT camera_name, count(*) FROM clips WHERE instance=? AND status='failed' AND next_try>? "
+            "GROUP BY 1 ORDER BY 1",
+            (instance, time.time() - 86400),
+        ).fetchall()
+        return sum(r[1] for r in rows), ", ".join(r[0] for r in rows)
+
     def newest(self, instance: str, deleted: bool = False) -> float:
         """End of the newest recording, on request also of those that someone deleted here."""
         row = self.db.execute(
@@ -235,22 +279,43 @@ class Store:
         ).fetchone()
         return row[1] or 0.0
 
-    def expired(self, instance: str, days: float) -> list[sqlite3.Row]:
+    def expired(self, instance: str, days: float, full: bool = False) -> list[sqlite3.Row]:
         """Recordings older than `days`, counted back from the newest one and not from today.
 
         A console that is stolen, broken or wiped stops delivering. Counting from the newest recording
         means that its backups then stay forever instead of silently expiring.
+
+        If our disk is full, nothing new can be saved. Then recordings that wait for space count as well, or nothing
+        would ever expire again.
         """
         if not days:
             return []
-        cutoff = min(self.newest(instance), time.time()) - days * 86400
+        newest = self.newest(instance)
+        if full:
+            waiting = "SELECT max(start) FROM clips WHERE instance=? AND status='pending'"
+            newest = max(newest, self.db.execute(waiting, (instance,)).fetchone()[0] or 0)
+        cutoff = min(newest, time.time()) - days * 86400
         return self.db.execute(
             "SELECT id, root, path FROM clips WHERE instance=? AND end<?", (instance, cutoff)
         ).fetchall()
 
-    async def prune(self, instance: str, days: float) -> int:
-        """Delete expired recordings."""
-        count, error = await self._remove(self.expired(instance, days), "DELETE FROM clips WHERE id=?")
+    def oversize(self, instance: str, max_gb: float) -> list[sqlite3.Row]:
+        """The oldest recordings beyond the space this console may use."""
+        if not max_gb:
+            return []
+        total = "sum(size) OVER (ORDER BY start DESC, id DESC) AS total"
+        rows = f"SELECT id, root, path, {total} FROM clips WHERE instance=? AND status='done'"  # noqa: S608
+        return self.db.execute(
+            f"SELECT id, root, path FROM ({rows}) WHERE total>?",  # noqa: S608
+            (instance, max_gb * 1e9),
+        ).fetchall()
+
+    async def prune(self, instance: str, days: float, max_gb: float = 0, full: bool = False) -> int:
+        """Delete expired recordings, and the oldest ones if there are too many."""
+        count, error = await self._remove(self.expired(instance, days, full), "DELETE FROM clips WHERE id=?")
+        # These may be recent enough to be found on the console again, so the index remembers them as deleted.
+        more, failure = await self._remove(self.oversize(instance, max_gb), DELETED)
+        count, error = count + more, error or failure
         if count:
             log.info("[%s] removed %d expired clips", instance, count)
         if error:
@@ -263,16 +328,14 @@ class Store:
         They stay in the index as deleted, or the next check would fetch them from the console again. Only for
         consoles that are not in `consoles` any more, nothing remains.
         """
-        count, error = await self._remove(
-            clips, "UPDATE clips SET status='deleted', root=NULL, path=NULL, size=0 WHERE id=?"
-        )
+        count, error = await self._remove(clips, DELETED)
         self.db.execute(
             "DELETE FROM clips WHERE status='deleted' AND instance NOT IN (SELECT value FROM json_each(?))",
             (json.dumps(list(consoles)),),
         )
         log.info("deleted %d clips on request", count)
         if isinstance(error, OSError):
-            raise StorageError(f"Cannot delete recordings: {error.strerror}") from error
+            raise _failed("Cannot delete recordings: {reason}", error) from error
         if error:
             raise error
         return count

@@ -8,7 +8,7 @@ description: Check and update what UniFi Protect Remote depends on - the unoffic
 The most important dependency is not a package: `protect_remote/protect.py` talks to the private API of UniFi Protect,
 which can change with every Protect update. [uiprotect](https://github.com/uilibs/uiprotect) notices such changes first,
 so we compare the few parts of it that we follow. `reviewed.json` holds the versions that were compared last.
-Dependabot covers packages, image and actions once a month, but knows nothing about the API.
+Dependabot covers the image once a week, packages and actions once a month, but knows nothing about the API.
 
 ## Steps
 
@@ -29,7 +29,8 @@ Dependabot covers packages, image and actions once a month, but knows nothing ab
    - Raise the upper bound, which means a new major version, only after reading its release notes.
    - Update the environment: `.venv/bin/pip install -U --upgrade-strategy eager pip -e '.[dev]'`.
 5. **Image and workflows.** A new Python version goes into the `Dockerfile` and the matrix in `ci.yml`, a new major version
-   of an action into all workflows, after reading its release notes.
+   of an action into all workflows, after reading its release notes. Both are pinned to a checksum, with the version
+   behind it: `gh api repos/OWNER/NAME/commits/vN --jq .sha`. Dependabot updates the checksums.
 6. **Test.** `.venv/bin/python .claude/skills/release/release.py check`, then the check from step 1 again.
 7. **Report** what was updated, what was left alone and why, and what could not be tried. Security fixes and changes that
    users notice go under `## Unreleased` in `CHANGELOG.md`.
