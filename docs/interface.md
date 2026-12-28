@@ -11,7 +11,7 @@ writes it. A pull request that breaks one is not merged. `tests/test_interface.p
 2. **Controls line up.** They start at the same left edge, number fields have the same width, and switches sit at the
    right edge. Words before a field ("after", "at") have a fixed width, so that they do not shift it.
 3. **Units stand behind the field**, never in the name: "Keep recordings [30] days", not "Keep recordings, days". ✓
-4. **Group by tabs, do not stack.** The settings of a console are tabs made with `segments()`. A new setting goes into
+4. **Group by tabs, do not stack.** The settings of a console are tabs made with `segments()`, centered above their content. A new setting goes into
    the tab it belongs to. Do not add folding sections; only consoles and cameras, which are lists, fold.
 5. **Reuse what is there:** `.card`, `.fields`, `.segments`, `.pills`, `.note`, `.actions`, `onOff()`. Write new CSS
    only if none of them fits.

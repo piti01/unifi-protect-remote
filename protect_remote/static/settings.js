@@ -30,7 +30,7 @@ function field(obj, key, label, { type = "text", hint, unit, options, ...attrs }
 
 const onOff = (checked, onchange, label) => h("input", { type: "checkbox", className: "switch", role: "switch", checked, ariaLabel: label,
   onchange: (e) => onchange(e.target.checked) });
-const switchRow = (label, checked, onchange) => h("label", { className: "check" }, onOff(checked, onchange, label), h("span", {}, label));
+const switchRow = (label, hint, checked, onchange) => h("label", { className: "check" }, onOff(checked, onchange, label), h("span", {}, label, h("small", {}, hint)));
 const toggle = (list, value, on) => { const i = list.indexOf(value); if (on && i < 0) list.push(value); if (!on && i >= 0) list.splice(i, 1); };
 
 /** One pill per kind of event. `list` is changed in place. */
@@ -127,14 +127,14 @@ function cameraForm(inst, kinds) {
     kindPills(inst.events, kinds, () => { update(); node.querySelectorAll("details[open]").forEach((d) => d.dispatchEvent(new Event("toggle"))); }),
     warning,
     h("h3", {}, t("Cameras")),
-    known.length + gone.length ? h("div", { className: "cameras" }, [...known, ...gone].map(camera))
-      : h("p", { className: "muted" }, t("The cameras appear here after the first connection.")),
-    switchRow(t("Back up new cameras automatically"), inst.cameras.mode === "exclude", (on) => {
+    switchRow(t("Back up new cameras automatically"), t("Applies to cameras that you add in Protect later."), inst.cameras.mode === "exclude", (on) => {
       // Keep the same cameras backed up when switching, instead of inverting the choice.
       inst.cameras.ids = [...known, ...gone].map((c) => c.id).filter((id) => wanted(id) !== on);
       inst.cameras.mode = on ? "exclude" : "include";
       update();
-    }));
+    }),
+    known.length + gone.length ? h("div", { className: "cameras" }, [...known, ...gone].map(camera))
+      : h("p", { className: "muted" }, t("The cameras appear here after the first connection.")));
   update();
   return node;
 }

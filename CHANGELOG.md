@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The tabs of a console are centered, and the switch for new cameras stands out above the list of cameras.
+
 ## 2026-12b
 
 - E-mail alerts can be switched on and off one by one for each console (`alerts.send`). All are on by default.

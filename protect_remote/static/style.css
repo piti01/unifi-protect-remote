@@ -92,7 +92,10 @@ input.switch:checked::after { left: 17px; }
 .control input:disabled { opacity: .5; }
 .control .before { min-width: 2.2rem; }
 .control .switch { flex: none; margin-left: auto; }
-.check { display: flex; align-items: center; gap: .65rem; padding: .2rem 0; margin-top: .9rem; cursor: pointer; }
+.check { display: flex; align-items: center; gap: .75rem; padding: .7rem .85rem; margin-bottom: .75rem; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--soft); font-weight: 600; cursor: pointer; transition: background .15s, border-color .15s; }
+.check:has(:checked) { background: var(--tint); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.check small { display: block; color: var(--muted); font-size: .825rem; font-weight: 400; }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.25rem; align-items: center; }
 .steps { display: flex; gap: .4rem; margin-bottom: 1.25rem; }
 .steps span { flex: 1; height: 5px; border-radius: 3px; background: var(--soft); transition: background .3s; }
@@ -115,6 +118,7 @@ details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px)
 summary .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .console { scroll-margin-top: 74px; }
 .console > summary .name { font-size: 1.05rem; }
+.console > .segments { display: flex; justify-content: center; width: fit-content; margin: 0 auto; }
 .console[open] > summary { margin-bottom: .9rem; }
 .panel { margin-top: 1.1rem; }
 .panel > .muted { margin: 0 0 .3rem; }
