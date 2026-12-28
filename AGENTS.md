@@ -48,6 +48,8 @@ An event travels like this: a live update wakes `_sync_loop`, `sync()` reads the
 8. **In `static/`, build nodes with `h()`.** No `innerHTML`: camera names come from outside.
 9. **No blocking calls in the event loop** for storage, which may be a hanging network share. Use `asyncio.to_thread`.
    The SQLite index is on a local disk and is the exception.
+10. **The interface follows [docs/interface.md](docs/interface.md).** Read it before you touch `static/` or alerts, and
+    go through its checklist before you say you are done. It is mandatory, not a suggestion.
 
 ## Style
 
