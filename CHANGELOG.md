@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12g
+
 - ZIP files are made on the server first and then downloaded at full speed. Several recordings are read at once, which is
   much faster if they are on a network share. Making and downloading can both be cancelled.
 - The temporary ZIP file has no name on the disk, so that not even a crash leaves it behind. It is deleted after the
