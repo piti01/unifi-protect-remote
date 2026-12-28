@@ -1,7 +1,7 @@
 services:
   protect-remote:
     # Exactly this version. To update, get the new version of this file, or change the number.
-    image: ghcr.io/piti01/unifi-protect-remote:2026-12g
+    image: ghcr.io/piti01/unifi-protect-remote:2026-12h
     build: .                 # used if the image cannot be pulled, or with: docker compose up -d --build
     restart: unless-stopped
     user: "1000:1000"        # must be able to write to both folders below
