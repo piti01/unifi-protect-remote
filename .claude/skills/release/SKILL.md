@@ -17,16 +17,17 @@ python3 -m venv .venv && .venv/bin/pip install -q -e '.[dev]'   # only if .venv 
 ## Steps
 
 1. **Fetch tags** if there is a remote: `git fetch --tags`.
-2. **Changelog.** Compare `git log <last tag>..HEAD` with `## Unreleased` in `CHANGELOG.md`. Add what users will
+2. **Dependencies.** Run the check of the `dependencies` skill. Tell the user about findings before you go on.
+3. **Changelog.** Compare `git log <last tag>..HEAD` with `## Unreleased` in `CHANGELOG.md`. Add what users will
    notice, in plain English, and commit it. The release fails if that section is empty.
-3. **Build.** `.venv/bin/python .claude/skills/release/release.py build`
+4. **Build.** `.venv/bin/python .claude/skills/release/release.py build`
    - refuses a dirty working tree or a branch other than `main`
    - runs lint, format check and all tests
    - writes the version, builds the wheel into `dist/`, installs it into a fresh environment, starts it and
      checks that it answers
    - only then commits `Release <version>` and creates the tag. After a failure, the files are restored.
-4. **Report** the version, the test result and the changelog section.
-5. **Publish only after the user agreed**, because it is public and cannot be taken back cleanly:
+5. **Report** the version, the test result and the changelog section.
+6. **Publish only after the user agreed**, because it is public and cannot be taken back cleanly:
    `git push --atomic origin main <version>`. The tag starts `.github/workflows/release.yml`, which tests again,
    pushes the image for amd64 and arm64 to ghcr.io and creates the GitHub release.
 

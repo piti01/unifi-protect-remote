@@ -14,6 +14,10 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 
 To make a release, use the `release` skill in `.claude/skills/release`. Never set a version or tag by hand.
 
+To check or update dependencies, use the `dependencies` skill in `.claude/skills/dependencies`. It also covers the most
+fragile one, the private UniFi Protect API: it shows what changed in uiprotect since our last review. Use it before a
+release and whenever a Protect update breaks something.
+
 ## Structure
 
 | File | Responsibility |

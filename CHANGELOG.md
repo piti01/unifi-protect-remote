@@ -6,6 +6,7 @@
   before or after it, so that the same moment is not stored twice (`skip_motion`, `skip_motion_seconds`).
 - The recordings page has clear buttons to switch between consoles, with the number of recordings of each one.
 - One console is the favorite and is shown first (`favorite`). Choose it with the star in the settings.
+- Requires aiohttp 3.14.4 or newer, because older versions have known vulnerabilities.
 
 ## 2026-12c
 
