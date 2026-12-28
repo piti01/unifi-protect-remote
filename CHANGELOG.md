@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12e
+
 - Each console can have its own folder for recordings (`storage` of the console). Existing recordings stay where they are.
 - The status shows the storage of each console, and a chart of what takes up the space, by camera or by event.
 - Alerts about full or missing storage are checked for each console separately. A slow share no longer delays others.
